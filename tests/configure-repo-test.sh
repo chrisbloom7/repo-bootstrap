@@ -129,6 +129,27 @@ jq '.sha_pinning_required = true' "${STUB_DIR}/repos__o__r__actions__permissions
   && mv -f "${STUB_DIR}/x" "${STUB_DIR}/repos__o__r__actions__permissions.json"
 "${CFG}" o/r --apply --sha-pinning >/dev/null 2>&1
 check "--sha-pinning already on: zero mutating calls" no_calls
+# sha_body_is <jq-filter>: the body of the PUT repos/o/r/actions/permissions call satisfies the filter.
+sha_body_is() {
+  local n; n="$(grep -nx 'PUT repos/o/r/actions/permissions' "${STUB_DIR}/calls.log" | head -1 | cut -d: -f1)"
+  [ -n "${n}" ] && jq -e "$1" "${STUB_DIR}/body-${n}.json"
+}
+# sha_case <name> <current actions/permissions JSON>: apply --sha-pinning against that GET.
+sha_case() {
+  new_case "$1" true true true false false read false
+  printf '%s' "$2" >"${STUB_DIR}/repos__o__r__actions__permissions.json"
+  "${CFG}" o/r --apply --sha-pinning >"${work}/$1.out" 2>&1
+}
+sha_case sha-sel '{"enabled":true,"allowed_actions":"selected","sha_pinning_required":false}'
+check "--sha-pinning keeps allowed_actions selected and sets pinning" sha_body_is '.allowed_actions == "selected" and .sha_pinning_required == true and .enabled == true'
+check "--sha-pinning body has only the three known keys" sha_body_is '(keys - ["enabled","allowed_actions","sha_pinning_required"]) == []'
+check "--sha-pinning log reports the current value" grep -q 'sha_pinning_required: false -> true' "${work}/sha-sel.out"
+sha_case sha-off '{"enabled":false,"allowed_actions":"all","sha_pinning_required":false}'
+check "--sha-pinning keeps enabled false" sha_body_is '.enabled == false and .sha_pinning_required == true'
+sha_case sha-null '{"enabled":true,"allowed_actions":null}'
+check "--sha-pinning omits null allowed_actions" sha_body_is 'has("allowed_actions") | not'
+check "--sha-pinning sets pinning when the field is missing" sha_body_is '.sha_pinning_required == true'
+check "--sha-pinning log reports unset when the field is missing" grep -q 'sha_pinning_required: unset -> true' "${work}/sha-null.out"
 
 # Flags reserved for later tasks parse without error.
 new_case later true true true false false read false

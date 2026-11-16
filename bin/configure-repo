@@ -94,11 +94,14 @@ ensure_security() {
 # Require actions to be pinned to a full commit SHA (only with --sha-pinning).
 ensure_sha_pinning() {
   [ "${SHA_PINNING}" -eq 1 ] || return 0
-  local path="repos/${OWNER}/${REPO}/actions/permissions" cur
+  local path="repos/${OWNER}/${REPO}/actions/permissions" cur body
   cur="$(gh_get "${path}")" || { echo "configure-repo: cannot read ${path}" >&2; exit 1; }
   jq -e '.sha_pinning_required == true' <<<"${cur}" >/dev/null && return 0
-  log "sha_pinning_required: false -> true"
-  gh_mut PUT "${path}" '{"enabled":true,"sha_pinning_required":true}'
+  log "sha_pinning_required: $(jq -r 'if .sha_pinning_required == null then "unset" else .sha_pinning_required end' <<<"${cur}") -> true"
+  # Send the current enabled and allowed_actions back so the PUT cannot loosen them; null values are dropped.
+  # VERIFY: the endpoint's body semantics (that this body leaves allowed_actions alone) are confirmed only by a live call.
+  body="$(jq -c '{enabled, allowed_actions, sha_pinning_required: true} | with_entries(select(.value != null))' <<<"${cur}")"
+  gh_mut PUT "${path}" "${body}"
 }
 
 # --- Rulesets -------------------------------------------------------------------------------------
