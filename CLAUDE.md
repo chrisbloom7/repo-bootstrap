@@ -17,7 +17,8 @@ needs `jq`; the lint-ruby probe is skipped when `rubocop` is missing.
 ## Architecture
 
 - `bin/bootstrap-repo`: the only entry point; its hook and agent lists, and the placeholders it fills.
-- `template/`: files copied into target repos (`CLAUDE.md`, `.claude/settings.json`, `.github/CODEOWNERS`).
+- `template/`: files copied into target repos (`CLAUDE.md`, `.claude/settings.json`, `.github/CODEOWNERS`, and the opt-in `--ci` files
+  `.github/workflows/ci.yml` and `.github/dependabot.yml`).
 - `hooks/`: opt-in hook scripts, installed as `.claude/hooks/` and registered by `bootstrap-repo`.
 - `agents/`: opt-in subagents. `tests/`: the smoke test. `README.md`: user-facing docs.
 
@@ -25,7 +26,7 @@ needs `jq`; the lint-ruby probe is skipped when `rubocop` is missing.
 
 - The `{{PLACEHOLDER}}`s in `template/`, `hooks/` and `agents/` are intentional; they are filled in the
   target repo. Hooks stay inert until filled.
-- `bootstrap-repo` fills `PROJECT_NAME`, `OWNER`, `PURPOSE`, `CONTRIBUTING_DOC` and `HOOK_SUMMARY`; keep
+- `bootstrap-repo` fills `PROJECT_NAME`, `OWNER`, `PURPOSE`, `CONTRIBUTING_DOC`, `HOOK_SUMMARY` and `TEST_COMMAND` (`--ci` only); keep
   that, its hook and agent lists and the README in sync when adding or renaming a hook, agent or
   placeholder (and extend the smoke test). `HOOK_SUMMARY` reads line 2 of each hook script
   (`# <Event> hook: <one-line description>.`), so keep that line complete on one line.

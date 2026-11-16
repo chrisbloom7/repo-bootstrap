@@ -198,6 +198,40 @@ check "invalid JSON: file unchanged" cmp -s "${b}/.claude/settings.json" "${work
 check "invalid JSON: clear message" grep -q 'not valid JSON' "${work}/bad.out"
 check "invalid JSON: nothing else written" test ! -e "${b}/CLAUDE.md" -a ! -e "${b}/.claude/hooks"
 
+# --ci installs the CI skeleton (opt-in); --test-command fills {{TEST_COMMAND}} literally.
+cy="${work}/ci-yes"; mkdir -p "${cy}"
+"${ROOT}/bin/bootstrap-repo" "${cy}" --ci --test-command 'make test && echo "a&b\1"' >"${work}/ci1.out" 2>&1
+check "--ci --test-command exits 0" test $? -eq 0
+check "--ci creates ci.yml" test -f "${cy}/.github/workflows/ci.yml"
+check "--ci creates dependabot.yml" test -f "${cy}/.github/dependabot.yml"
+check "--test-command inserted literally" grep -qF 'make test && echo "a&b\1"' "${cy}/.github/workflows/ci.yml"
+check "--test-command leaves no {{TEST_COMMAND}}" bash -c "! grep -q '{{TEST_COMMAND}}' '${cy}/.github/workflows/ci.yml'"
+check ".gitignore has /.remember/" grep -qxF '/.remember/' "${cy}/.gitignore"
+check "ci.yml pins checkout by SHA" grep -qF 'uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1' "${cy}/.github/workflows/ci.yml"
+check "ci.yml has contents: read permissions" grep -qE '^  contents: read$' "${cy}/.github/workflows/ci.yml"
+check "ci.yml has top-level permissions" grep -q '^permissions:' "${cy}/.github/workflows/ci.yml"
+check "ci.yml has a ci-gate job" grep -q '^  ci-gate:' "${cy}/.github/workflows/ci.yml"
+check "ci-gate runs if: always()" grep -qF 'if: always()' "${cy}/.github/workflows/ci.yml"
+check "dependabot.yml groups github-actions" grep -qF 'github-actions' "${cy}/.github/dependabot.yml"
+cn="${work}/ci-no"; mkdir -p "${cn}"
+"${ROOT}/bin/bootstrap-repo" "${cn}" --ci >"${work}/ci2.out" 2>&1
+check "--ci without --test-command lists {{TEST_COMMAND}} as unfilled" grep -qE '^  .github/workflows/ci.yml:[0-9]+: \{\{TEST_COMMAND\}\}$' "${work}/ci2.out"
+"${ROOT}/bin/bootstrap-repo" "${work}/ci-no" --test-command x >/dev/null 2>&1; rc=$?
+check "--test-command without --ci exits 64" test "${rc}" -eq 64
+cm="${work}/ci-multiline"; mkdir -p "${cm}"
+"${ROOT}/bin/bootstrap-repo" "${cm}" --ci --test-command $'make a\nb: c' >"${work}/ci4.out" 2>&1; rc=$?
+check "multi-line --test-command exits 64" test "${rc}" -eq 64
+check "multi-line --test-command message says single line" grep -q 'single line' "${work}/ci4.out"
+check "multi-line --test-command writes nothing" test -z "$(ls -A "${cm}")"
+cx="${work}/ci-existing"; mkdir -p "${cx}/.github/workflows"; printf 'name: mine\n' >"${cx}/.github/workflows/ci.yml"
+"${ROOT}/bin/bootstrap-repo" "${cx}" --ci --test-command x >"${work}/ci3.out" 2>&1
+check "existing ci.yml keeps its bytes" test "$(cat "${cx}/.github/workflows/ci.yml")" = "name: mine"
+check "existing ci.yml listed under Skipped" grep -q '\.github/workflows/ci.yml' <(sed -n '/^Skipped/,/^Merged/p' "${work}/ci3.out")
+"${ROOT}/bin/bootstrap-repo" "${cx}" --ci --test-command x --force >/dev/null 2>&1
+check "--force overwrites existing ci.yml" grep -q '^ci-gate:\|^  ci-gate:' "${cx}/.github/workflows/ci.yml"
+check "without --ci no ci.yml is created" test ! -e "${repo}/.github/workflows/ci.yml"
+check "without --ci no dependabot.yml is created" test ! -e "${repo}/.github/dependabot.yml"
+
 # The personal Macdown hook is not part of the template.
 check "no Macdown file anywhere" test -z "$(find "${ROOT}" -path "${ROOT}/.git" -prune -o -iname '*macdown*' -print)"
 check "no hooks/optional dir" test ! -e "${ROOT}/hooks/optional"
