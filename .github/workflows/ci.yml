@@ -53,6 +53,8 @@ jobs:
           git --version
       - name: Run smoke test
         run: bash tests/smoke-test.sh
+      - name: Run configure-repo test
+        run: bash tests/configure-repo-test.sh
 
   ci-gate:
     if: always()
