@@ -25,8 +25,10 @@ needs `jq`; the lint-ruby probe is skipped when `rubocop` is missing.
 
 - The `{{PLACEHOLDER}}`s in `template/`, `hooks/` and `agents/` are intentional; they are filled in the
   target repo. Hooks stay inert until filled.
-- `apply-template` fills only `PROJECT_NAME` and `OWNER`; keep that, its hook and agent lists and the
-  README in sync when adding or renaming a hook, agent or placeholder (and extend the smoke test).
+- `apply-template` fills `PROJECT_NAME`, `OWNER`, `PURPOSE`, `CONTRIBUTING_DOC` and `HOOK_SUMMARY`; keep
+  that, its hook and agent lists and the README in sync when adding or renaming a hook, agent or
+  placeholder (and extend the smoke test). `HOOK_SUMMARY` reads line 2 of each hook script
+  (`# <Event> hook: <one-line description>.`), so keep that line complete on one line.
 - Personal or user-scope rules do not belong here; see the README's "What belongs at user scope instead".
 - Hooks read the tool call as JSON on stdin and exit quietly without `jq`.
 - The default branch is `main`; changes go through PRs.

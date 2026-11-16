@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Stop hook: when watched files have uncommitted changes, run the docs consistency command so
-# docs/code drift is fixed in the same turn. Fill in WATCH_REGEX and DOCS_CMD; unfilled {{...}} = no-op.
+# Stop hook: run the docs consistency command when watched files have uncommitted changes.
+# That way docs/code drift is fixed in the same turn. Fill in WATCH_REGEX and DOCS_CMD; unfilled {{...}} = no-op.
 set -uo pipefail
 
 WATCH_REGEX='{{WATCHED_FILES_REGEX}}'   # extended regex on repo-relative paths, e.g. 'src/.*\.py|README\.md'

@@ -33,6 +33,10 @@ check "owner filled in CODEOWNERS" grep -q '^/CLAUDE.md @someone' .github/CODEOW
 check "project name filled in CLAUDE.md" grep -q '^demo-project:' CLAUDE.md
 check ".gitignore has settings.local.json" grep -qxF '/.claude/settings.local.json' .gitignore
 check "run output lists leftover placeholders" grep -q '{{PURPOSE}}' "${work}/run1.out"
+# {{HOOK_SUMMARY}} is filled from the installed hooks (names, events, header comments).
+check "--hooks run: HOOK_SUMMARY filled" test "$(grep -c '{{HOOK_SUMMARY}}' "${repo}/CLAUDE.md")" = 0
+check "HOOK_SUMMARY lists all 4 hooks as bullets" test "$(grep -c '^- `[a-z-]*` (' "${repo}/CLAUDE.md")" = 4
+check "HOOK_SUMMARY has a description from the hook header" grep -qF '`block-generated` (PreToolUse): refuse hand edits to generated or tool-owned files' "${repo}/CLAUDE.md"
 for h in .claude/hooks/*.sh; do check "bash -n ${h}" bash -n "${h}"; check "executable ${h}" test -x "${h}"; done
 
 # Hooks: non-matching input exits 0.
@@ -93,7 +97,7 @@ fi
 sum1="$(cat CLAUDE.md .claude/settings.json | shasum)"
 "${ROOT}/bin/apply-template" "${repo}" --hooks lint-ruby --owner @other >"${work}/run2.out" 2>&1
 check "second run exits 0" test $? -eq 0
-check "second run skips CLAUDE.md" grep -q '^  CLAUDE.md$' <(sed -n '/^Skipped/,/^Placeholders/p' "${work}/run2.out")
+check "second run skips CLAUDE.md" grep -q '^  CLAUDE.md$' <(sed -n '/^Skipped/,/^Merged/p' "${work}/run2.out")
 check "second run leaves files unchanged" test "$(cat CLAUDE.md .claude/settings.json | shasum)" = "${sum1}"
 check ".gitignore lines not duplicated" test "$(grep -c '^CLAUDE.local.md$' .gitignore)" = 1
 check "--force overwrites" bash -c "'${ROOT}/bin/apply-template' '${repo}' --owner @other --force >/dev/null && grep -q '@other' .github/CODEOWNERS"
@@ -115,6 +119,49 @@ check "--agents security-reviewer installs the agent" test -f "${d}/.claude/agen
 check "agent has project name filled" grep -q 'agents-yes' "${d}/.claude/agents/security-reviewer.md"
 "${ROOT}/bin/apply-template" "${work}/agents-none" --agents nope >/dev/null 2>&1; check "unknown agent rejected" test $? -ne 0
 check "unknown agent writes nothing" test ! -e "${work}/agents-none/.claude/agents"
+
+# {{HOOK_SUMMARY}}: reported in the run output once filled, and left in place (and reported) without --hooks.
+check "run output no longer lists HOOK_SUMMARY" test -z "$(grep 'HOOK_SUMMARY' "${work}/run1.out")"
+check "run output flags unfilled placeholders prominently" grep -q '^UNFILLED PLACEHOLDERS' "${work}/run1.out"
+check "run output lists file:line: placeholder" grep -q '^  CLAUDE.md:[0-9]*: {{SETUP_COMMAND}}$' "${work}/run1.out"
+check "run output ends with an action line" test "$(tail -n 1 "${work}/run1.out" | cut -c1-14)" = "ACTION NEEDED:"
+d="${work}/summary-one"; mkdir -p "${d}"; "${ROOT}/bin/apply-template" "${d}" --hooks docs-drift,docs-drift >"${work}/summary-one.out" 2>&1
+check "HOOK_SUMMARY lists a repeated hook once" test "$(grep -c '^- `docs-drift`' "${d}/CLAUDE.md")" = 1
+d="${work}/summary-none"; mkdir -p "${d}"; "${ROOT}/bin/apply-template" "${d}" >"${work}/summary-none.out" 2>&1
+check "no --hooks: HOOK_SUMMARY left in place" grep -q '{{HOOK_SUMMARY}}' "${d}/CLAUDE.md"
+check "no --hooks: HOOK_SUMMARY reported" grep -q '^  CLAUDE.md:[0-9]*: {{HOOK_SUMMARY}}$' "${work}/summary-none.out"
+check "no --hooks: PURPOSE and CONTRIBUTING_DOC reported" test "$(grep -c -e ': {{PURPOSE}}$' -e ': {{CONTRIBUTING_DOC}}$' "${work}/summary-none.out")" = 2
+
+# --purpose / --contributing-doc: arbitrary text is substituted literally (/, &, \, quotes, $, backticks, newlines, {{...}}).
+d="${work}/purpose"; mkdir -p "${d}"
+awkward='a/b & c \1 \n "q" $x `y` ~ | #1
+second line {{HOOK_SUMMARY}}'
+"${ROOT}/bin/apply-template" "${d}" --purpose "${awkward}." --contributing-doc 'https://example.com/a&b/c.md?x=1\2' >"${work}/purpose.out" 2>&1
+check "--purpose run exits 0" test $? -eq 0
+check "--purpose: awkward text inserted verbatim (trailing period not doubled)" grep -qxF 'purpose: a/b & c \1 \n "q" $x `y` ~ | #1' "${d}/CLAUDE.md"
+check "--purpose: second line kept, nothing re-expanded" grep -qxF 'second line {{HOOK_SUMMARY}}. Read `https://example.com/a&b/c.md?x=1\2` before opening a PR.' "${d}/CLAUDE.md"
+check "--purpose / --contributing-doc no longer reported" test -z "$(grep -e ': {{PURPOSE}}' -e ': {{CONTRIBUTING_DOC}}' "${work}/purpose.out")"
+sum_p="$(shasum <"${d}/CLAUDE.md")"
+"${ROOT}/bin/apply-template" "${d}" --purpose "other" --contributing-doc "CONTRIBUTING.md" >"${work}/purpose2.out" 2>&1
+check "re-run with --purpose exits 0" test $? -eq 0
+check "re-run does not clobber filled values" test "$(shasum <"${d}/CLAUDE.md")" = "${sum_p}"
+check "re-run explains the flags were not applied" grep -q '^Note: CLAUDE.md already existed' "${work}/purpose2.out"
+"${ROOT}/bin/apply-template" "${d}" --hooks lint-ruby >/dev/null 2>&1
+check "re-run with --hooks does not duplicate the summary" test "$(grep -c 'lint-ruby' "${d}/CLAUDE.md")" = 0
+"${ROOT}/bin/apply-template" "${d}" --hooks lint-ruby,docs-drift --purpose 'new purpose' --force >/dev/null 2>&1
+check "--force refills from this run's flags" grep -q '^purpose: new purpose\. Read `{{CONTRIBUTING_DOC}}`' "${d}/CLAUDE.md"
+check "--force refills HOOK_SUMMARY" test "$(grep -c '^- `' "${d}/CLAUDE.md")" = 2
+
+# Argument handling is unchanged: unknown flags and missing values are rejected (exit 64) and write nothing.
+d="${work}/args"; mkdir -p "${d}"
+for bad in "--nope" "--purpose" "--contributing-doc" "--hooks"; do
+  "${ROOT}/bin/apply-template" "${d}" ${bad} >"${work}/args.out" 2>&1; rc=$?
+  check "argument error exits 64: ${bad}" test "${rc}" -eq 64
+done
+"${ROOT}/bin/apply-template" "${d}" --nope >"${work}/args.out" 2>&1
+check "unknown option message unchanged" grep -q '^unknown option: --nope$' "${work}/args.out"
+check "usage mentions the new options" grep -q -e '--purpose' -e '--contributing-doc' "${work}/args.out"
+check "argument errors write nothing" test -z "$(ls -A "${d}")"
 
 # Merge into an existing settings.json.
 m="${work}/merge"; mkdir -p "${m}/.claude"

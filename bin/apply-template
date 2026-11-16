@@ -5,16 +5,18 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 usage() {
-  echo "usage: apply-template <target-repo> [--hooks lint-ruby,syntax-check,block-generated,docs-drift] [--agents security-reviewer] [--owner @name] [--force]" >&2
+  echo "usage: apply-template <target-repo> [--hooks lint-ruby,syntax-check,block-generated,docs-drift] [--agents security-reviewer] [--owner @name] [--purpose \"<text>\"] [--contributing-doc <path-or-url>] [--force]" >&2
   exit 64
 }
 
-target="" hooks="" agents="" owner="" force=0
+target="" hooks="" agents="" owner="" purpose="" contributing_doc="" force=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --hooks) [ $# -ge 2 ] || usage; hooks="$2"; shift 2 ;;
     --agents) [ $# -ge 2 ] || usage; agents="$2"; shift 2 ;;
     --owner) [ $# -ge 2 ] || usage; owner="$2"; shift 2 ;;
+    --purpose) [ $# -ge 2 ] || usage; purpose="$2"; shift 2 ;;
+    --contributing-doc) [ $# -ge 2 ] || usage; contributing_doc="$2"; shift 2 ;;
     --force) force=1; shift ;;
     -h | --help) usage ;;
     -*) echo "unknown option: $1" >&2; usage ;;
@@ -40,6 +42,20 @@ hook_file() {   # name -> script, event, matcher
 }
 IFS=, read -r -a hook_list <<<"${hooks}"
 for h in ${hook_list[@]+"${hook_list[@]}"}; do hook_file "${h}"; done   # validate before writing anything
+
+hook_summary() {   # prints a markdown bullet list of the selected hooks; description = the hook script's header comment
+  local h line desc seen=" " out=""
+  for h in ${hook_list[@]+"${hook_list[@]}"}; do
+    case "${seen}" in *" ${h} "*) continue ;; esac
+    seen="${seen}${h} "
+    hook_file "${h}"
+    line="$(sed -n 2p "${ROOT}/hooks/${script}")"   # line 2 is "# <Event> hook: <description>."
+    desc=""
+    case "${line}" in "# "*"hook: "*) desc="${line#*hook: }"; desc="${desc%.}" ;; esac
+    out="${out:+${out}$'\n'}- \`${h}\` (${event})${desc:+: ${desc}}"
+  done
+  printf '%s' "${out}"
+}
 
 agent_file() {   # name -> agent file (opt-in; add new agents here)
   case "$1" in
@@ -69,7 +85,15 @@ fill() {   # fill <file> KEY VALUE: replace {{KEY}} literally (awk ENVIRON avoid
     "$1" >"$1.tmp" && mv "$1.tmp" "$1"
 }
 
-place "${ROOT}/template/CLAUDE.md" CLAUDE.md && fill "${target}/CLAUDE.md" PROJECT_NAME "${project}"
+# User-provided values are filled last, so text in them that looks like a {{PLACEHOLDER}} is not expanded.
+claude_placed=0
+if place "${ROOT}/template/CLAUDE.md" CLAUDE.md; then
+  claude_placed=1
+  [ -z "${hooks}" ] || fill "${target}/CLAUDE.md" HOOK_SUMMARY "$(hook_summary)"
+  fill "${target}/CLAUDE.md" PROJECT_NAME "${project}"
+  [ -z "${contributing_doc}" ] || fill "${target}/CLAUDE.md" CONTRIBUTING_DOC "${contributing_doc}"
+  [ -z "${purpose}" ] || fill "${target}/CLAUDE.md" PURPOSE "${purpose%.}"   # the template adds the final period
+fi
 if place "${ROOT}/template/.github/CODEOWNERS" .github/CODEOWNERS && [ -n "${owner}" ]; then
   fill "${target}/.github/CODEOWNERS" OWNER "${owner}"
 fi
@@ -132,6 +156,16 @@ echo "Skipped (already exist; use --force to overwrite):"; printf '  %s\n' ${ski
 echo "Merged into .claude/settings.json:"; printf '  %s\n' ${merged[@]+"${merged[@]}"}
 echo "Already present in .claude/settings.json:"; printf '  %s\n' ${present[@]+"${present[@]}"}
 echo "Agents installed: ${agents:-none (opt in with --agents security-reviewer)}"
-echo "Placeholders left to fill by hand:"
-(cd "${target}" && grep -rnoE '\{\{[A-Z_0-9]+\}\}' CLAUDE.md .github/CODEOWNERS .claude 2>/dev/null | sort -u) | sed 's/^/  /'
 echo "Nothing was committed or pushed. Review with: git -C ${target} status"
+if [ "${claude_placed}" -eq 0 ] && { [ -n "${purpose}" ] || [ -n "${contributing_doc}" ]; }; then
+  echo "Note: CLAUDE.md already existed, so --purpose / --contributing-doc were not applied (edit it by hand, or use --force to overwrite)."
+fi
+unfilled="$(cd "${target}" && grep -rnoE '\{\{[A-Z_0-9]+\}\}' CLAUDE.md .github/CODEOWNERS .claude 2>/dev/null | sort -u | sed 's/^\([^:]*:[0-9]*\):/\1: /')"
+if [ -n "${unfilled}" ]; then
+  echo
+  echo "UNFILLED PLACEHOLDERS ($(printf '%s\n' "${unfilled}" | wc -l | tr -d ' ')), as file:line: placeholder"
+  printf '%s\n' "${unfilled}" | sed 's/^/  /'
+  echo "ACTION NEEDED: replace each placeholder above by hand; list them again with: rg -n '\\{\\{[A-Z_0-9]+\\}\\}' CLAUDE.md .github .claude"
+else
+  echo "No unfilled placeholders remain."
+fi
