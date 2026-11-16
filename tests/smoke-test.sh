@@ -2,7 +2,7 @@
 # Smoke test for bin/apply-template. Works in a throwaway repo; never touches this repo.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-SCRATCH="${SMOKE_TMPDIR:-/private/tmp/claude-501/-Users-chrisbloom7/d6279202-62d4-400b-a8b7-5f71150aadca/scratchpad}"
+SCRATCH="${SMOKE_TMPDIR:-${TMPDIR:-/tmp}}"   # override with SMOKE_TMPDIR; the work dir is removed on exit
 mkdir -p "${SCRATCH}"
 work="$(mktemp -d "${SCRATCH}/smoke.XXXXXX")" || exit 1
 trap 'rm -rf "${work}"' EXIT
@@ -51,6 +51,17 @@ printf 'if then fi (\n' >bad.sh; printf 'echo hi\n' >good.sh
 sed -i.bak -e 's#{{PROTECTED_GLOB_1}}#docs/*#' .claude/hooks/block-generated-files.sh && rm .claude/hooks/block-generated-files.sh.bak
 [ "$(run_hook .claude/hooks/block-generated-files.sh "{\"tool_input\":{\"file_path\":\"${repo}/docs/x.html\"}}")" = 2 ] && ok "block-generated exits 2 on protected path" || bad "block-generated exits 2 on protected path"
 [ "$(run_hook .claude/hooks/block-generated-files.sh "{\"tool_input\":{\"file_path\":\"${repo}/lib/x.rb\"}}")" = 0 ] && ok "block-generated exits 0 on other path" || bad "block-generated exits 0 on other path"
+# ...and no spelling of a protected path bypasses it: relative, dot-dot, symlinked project dir, symlinked file.
+ln -s "${repo}" "${work}/repo-link"; mkdir -p docs lib; ln -s ../docs lib/docs-link; ln -s docs/real.html top-link.html
+bg() { [ "$(run_hook .claude/hooks/block-generated-files.sh "{\"tool_input\":{\"file_path\":\"$2\"}}")" = "$3" ] && ok "block-generated $1" || bad "block-generated $1"; }
+bg "blocks relative path" "docs/x.html" 2
+bg "blocks ./ relative path" "./docs/x.html" 2
+bg "blocks dot-dot path" "${repo}/lib/../docs/x.html" 2
+bg "blocks path via symlinked project dir" "${work}/repo-link/docs/x.html" 2
+bg "blocks file reached through a symlinked dir" "${repo}/lib/docs-link/x.html" 2
+bg "blocks symlink pointing at a protected file" "${repo}/top-link.html" 2
+bg "allows relative unprotected path" "lib/x.rb" 0
+bg "allows unprotected path via symlinked project dir" "${work}/repo-link/lib/x.rb" 0
 
 # docs-drift: filled in, a watched change with a failing command exits 2; stop_hook_active exits 0.
 sed -i.bak -e "s#{{WATCHED_FILES_REGEX}}#README\\\\.md#" -e "s#{{DOCS_CHECK_COMMAND}}#echo drift; false#" .claude/hooks/docs-drift.sh && rm .claude/hooks/docs-drift.sh.bak
@@ -58,6 +69,17 @@ printf 'changed\n' >>README.md
 [ "$(run_hook .claude/hooks/docs-drift.sh '{}')" = 2 ] && ok "docs-drift exits 2 when check fails" || bad "docs-drift exits 2 when check fails"
 [ "$(run_hook .claude/hooks/docs-drift.sh '{"stop_hook_active":true}')" = 0 ] && ok "docs-drift loop guard" || bad "docs-drift loop guard"
 git checkout -q README.md
+# docs-drift: a rename counts (destination matched) and so do paths with spaces (plain porcelain quotes them).
+sed -e 's#README\\.md#notes/.*\\.md#' .claude/hooks/docs-drift.sh >.claude/hooks/docs-drift-notes.sh
+dd() { [ "$(run_hook .claude/hooks/docs-drift-notes.sh '{}')" = "$2" ] && ok "docs-drift $1" || bad "docs-drift $1"; }
+dd "ignores a change outside the watched paths" 0
+mkdir notes; printf 'old\n' >old.md; git add old.md && git -c user.name=t -c user.email=t@example.com commit -q -m old
+git mv old.md "notes/new file.md"
+dd "exits 2 on a rename into a watched path (with a space)" 2
+git reset -q --hard "${before}"; rm -rf notes
+mkdir notes; printf 'new\n' >"notes/my file.md"
+dd "exits 2 on an untracked watched path with a space" 2
+rm -rf notes .claude/hooks/docs-drift-notes.sh
 
 # lint-ruby bad probe (only with rubocop installed).
 if (cd "${repo}" && rubocop --version) >/dev/null 2>&1; then
