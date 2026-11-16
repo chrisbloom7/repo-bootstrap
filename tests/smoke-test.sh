@@ -187,7 +187,7 @@ cp "${S}" "${work}/merge.before"
 check "second merge run exits 0" test $? -eq 0
 check "second merge run is a no-op (bytes identical)" cmp -s "${S}" "${work}/merge.before"
 check "second run reports hooks already present" grep -q 'hook docs-drift' <(sed -n '/^Already/,/^Agents/p' "${work}/merge2.out")
-check "no stray temp files in .claude" test -z "$(ls -A "${m}/.claude" | grep -v -e '^settings.json$' -e '^hooks$')"
+check "no stray temp files in .claude" test -z "$(find "${m}/.claude" -mindepth 1 -maxdepth 1 ! -name settings.json ! -name hooks)"
 
 # Invalid existing JSON is refused and left untouched.
 b="${work}/badjson"; mkdir -p "${b}/.claude"; printf '{ "model": oops,\n' >"${b}/.claude/settings.json"
