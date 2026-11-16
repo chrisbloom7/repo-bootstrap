@@ -29,10 +29,12 @@ new_case() {
     >"${STUB_DIR}/repos__o__r__actions__permissions.json"
 }
 calls() { cat "${STUB_DIR}/calls.log" 2>/dev/null; }
-no_calls() { [ ! -s "${STUB_DIR}/calls.log" ]; }
+# Non-vacuous: the stub fixtures must exist, so an empty calls.log means the script ran and made no calls.
+no_calls() { [ -f "${STUB_DIR}/repos__o__r.json" ] && [ ! -s "${STUB_DIR}/calls.log" ]; }
 # any_body_has <jq-filter>: true if some saved request body satisfies the filter
 any_body_has() { local b; for b in "${STUB_DIR}"/body-*.json; do [ -f "$b" ] && jq -e "$1" "$b" >/dev/null 2>&1 && return 0; done; return 1; }
-no_body_mentions() { ! rg -q "$1" "${STUB_DIR}"/body-*.json 2>/dev/null; }
+# Non-vacuous: requires at least one saved body, then that none matches.
+no_body_mentions() { local n; n="$(ls "${STUB_DIR}"/body-*.json 2>/dev/null | wc -l)"; [ "${n}" -gt 0 ] && ! cat "${STUB_DIR}"/body-*.json | grep -Eq "$1"; }
 
 # Usage errors exit 64.
 "${CFG}" >/dev/null 2>&1; [ $? -eq 64 ] && ok "no argument exits 64" || bad "no argument exits 64"
@@ -46,24 +48,24 @@ new_case dry false false true true true write true
 "${CFG}" o/r >"${work}/dry.out" 2>&1; rc=$?
 [ "${rc}" -eq 0 ] && ok "dry run exits 0" || bad "dry run exits 0"
 check "dry run makes no mutating calls" no_calls
-check "dry run prints would PATCH repos/o/r" rg -q 'would PATCH repos/o/r' "${work}/dry.out"
-check "dry run prints would PUT workflow permissions" rg -q 'would PUT repos/o/r/actions/permissions/workflow' "${work}/dry.out"
-check "dry run mentions delete_branch_on_merge" rg -q 'delete_branch_on_merge' "${work}/dry.out"
-check "dry run mentions squash and rebase" rg -q 'allow_squash_merge.*allow_rebase_merge|squash.*rebase' "${work}/dry.out"
-check "dry run mentions secret scanning (public)" rg -q 'secret_scanning' "${work}/dry.out"
+check "dry run prints would PATCH repos/o/r" grep -Eq 'would PATCH repos/o/r' "${work}/dry.out"
+check "dry run prints would PUT workflow permissions" grep -Eq 'would PUT repos/o/r/actions/permissions/workflow' "${work}/dry.out"
+check "dry run mentions delete_branch_on_merge" grep -Eq 'delete_branch_on_merge' "${work}/dry.out"
+check "dry run mentions squash and rebase" grep -Eq 'allow_squash_merge.*allow_rebase_merge|squash.*rebase' "${work}/dry.out"
+check "dry run mentions secret scanning (public)" grep -Eq 'secret_scanning' "${work}/dry.out"
 
 # --apply on the same public repo.
 new_case apply false false true true true write true
 "${CFG}" o/r --apply >"${work}/apply.out" 2>&1; rc=$?
 [ "${rc}" -eq 0 ] && ok "--apply exits 0" || bad "--apply exits 0"
-check "calls PATCH repos/o/r" rg -qx 'PATCH repos/o/r' "${STUB_DIR}/calls.log"
-check "calls PUT workflow permissions" rg -qx 'PUT repos/o/r/actions/permissions/workflow' "${STUB_DIR}/calls.log"
+check "calls PATCH repos/o/r" grep -qx 'PATCH repos/o/r' "${STUB_DIR}/calls.log"
+check "calls PUT workflow permissions" grep -qx 'PUT repos/o/r/actions/permissions/workflow' "${STUB_DIR}/calls.log"
 check "merge-settings body is correct" any_body_has '.delete_branch_on_merge == true and .allow_merge_commit == true and .allow_squash_merge == false and .allow_rebase_merge == false'
 check "workflow body is correct" any_body_has '.default_workflow_permissions == "read" and .can_approve_pull_request_reviews == false'
 check "public repo: a PATCH carries secret_scanning" any_body_has '.security_and_analysis.secret_scanning.status == "enabled"'
 check "public repo: push protection enabled" any_body_has '.security_and_analysis.secret_scanning_push_protection.status == "enabled"'
 check "no sha_pinning call without the flag" no_body_mentions 'sha_pinning_required'
-check "no PUT to actions/permissions without the flag" bash -c "! rg -qx 'PUT repos/o/r/actions/permissions' '${STUB_DIR}/calls.log'"
+check "no PUT to actions/permissions without the flag" bash -c "test -s '${STUB_DIR}/calls.log' && ! grep -qx 'PUT repos/o/r/actions/permissions' '${STUB_DIR}/calls.log'"
 check "backup written before mutation" test -s "${work}/cache/repo-bootstrap/o__r/repo-before.json"
 
 # Private repo: no secret scanning calls.
@@ -86,7 +88,7 @@ check "already-correct private --apply: zero mutating calls" no_calls
 # --sha-pinning.
 new_case sha true true true false false read false
 "${CFG}" o/r --apply --sha-pinning >/dev/null 2>&1
-check "--sha-pinning: PUT repos/o/r/actions/permissions" rg -qx 'PUT repos/o/r/actions/permissions' "${STUB_DIR}/calls.log"
+check "--sha-pinning: PUT repos/o/r/actions/permissions" grep -qx 'PUT repos/o/r/actions/permissions' "${STUB_DIR}/calls.log"
 check "--sha-pinning: body sets sha_pinning_required true and enabled" any_body_has '.sha_pinning_required == true and .enabled == true'
 new_case sha-dry true true true false false read false
 "${CFG}" o/r --sha-pinning >/dev/null 2>&1
