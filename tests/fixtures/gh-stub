@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Stub gh for tests/configure-repo-test.sh. Never touches the network.
+#   gh api <path>                    prints $STUB_DIR/<path with / as __>.json (exit 1, "gh: Not Found" if absent)
+#   gh api -X <METHOD> <path> ...    appends "<METHOD> <path>" to $STUB_DIR/calls.log, saves stdin to
+#                                    $STUB_DIR/body-<n>.json (n = line number in calls.log), prints {}
+set -uo pipefail
+[ "${1:-}" = api ] || { echo "gh-stub: unsupported: $*" >&2; exit 2; }
+shift
+if [ "${1:-}" = "-X" ]; then
+  method="$2"; path="$3"
+  echo "${method} ${path}" >>"${STUB_DIR}/calls.log"
+  n="$(wc -l <"${STUB_DIR}/calls.log" | tr -d ' ')"
+  cat >"${STUB_DIR}/body-${n}.json"
+  echo '{}'
+  exit 0
+fi
+path="$1"
+f="${STUB_DIR}/${path//\//__}.json"
+[ -f "${f}" ] || { echo "gh: Not Found" >&2; exit 1; }
+cat "${f}"
