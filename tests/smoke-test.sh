@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# Smoke test for bin/apply-template. Works in a throwaway repo; never touches this repo.
+set -uo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SCRATCH="${SMOKE_TMPDIR:-/private/tmp/claude-501/-Users-chrisbloom7/d6279202-62d4-400b-a8b7-5f71150aadca/scratchpad}"
+mkdir -p "${SCRATCH}"
+work="$(mktemp -d "${SCRATCH}/smoke.XXXXXX")" || exit 1
+trap 'rm -rf "${work}"' EXIT
+fails=0
+ok()   { echo "ok   - $1"; }
+bad()  { echo "FAIL - $1"; fails=$((fails + 1)); }
+check() { local desc="$1"; shift; if "$@" >/dev/null 2>&1; then ok "${desc}"; else bad "${desc}"; fi; }
+# run_hook <script> <json> -> prints exit status; stderr kept in ${work}/err
+run_hook() { printf '%s' "$2" | CLAUDE_PROJECT_DIR="${repo}" bash "$1" 2>"${work}/err"; echo $?; }
+
+repo="${work}/demo-project"
+mkdir -p "${repo}" && cd "${repo}" || exit 1
+git init -q -b main
+printf 'seed\n' >README.md
+git add README.md && git -c user.name=t -c user.email=t@example.com commit -q -m seed
+before="$(git rev-parse HEAD)"
+
+"${ROOT}/bin/apply-template" "${repo}" --hooks lint-ruby,syntax-check,block-generated,docs-drift --agents security-reviewer --owner @someone >"${work}/run1.out" 2>&1
+check "apply-template exits 0" test $? -eq 0
+for f in CLAUDE.md .github/CODEOWNERS .claude/settings.json .claude/agents/security-reviewer.md \
+         .claude/hooks/lint-ruby.sh .claude/hooks/syntax-check-shell-ruby.sh \
+         .claude/hooks/block-generated-files.sh .claude/hooks/docs-drift.sh; do
+  check "exists: ${f}" test -f "${repo}/${f}"
+done
+check "settings.json is valid JSON" jq empty .claude/settings.json
+check "settings.json registers 4 hooks" test "$(jq '[.hooks[][].hooks[]] | length' .claude/settings.json)" = 4
+check "owner filled in CODEOWNERS" grep -q '^/CLAUDE.md @someone' .github/CODEOWNERS
+check "project name filled in CLAUDE.md" grep -q '^demo-project:' CLAUDE.md
+check ".gitignore has settings.local.json" grep -qxF '/.claude/settings.local.json' .gitignore
+check "run output lists leftover placeholders" grep -q '{{PURPOSE}}' "${work}/run1.out"
+for h in .claude/hooks/*.sh; do check "bash -n ${h}" bash -n "${h}"; check "executable ${h}" test -x "${h}"; done
+
+# Hooks: non-matching input exits 0.
+nomatch='{"tool_input":{"file_path":"/nonexistent/readme.txt"}}'
+for h in lint-ruby syntax-check-shell-ruby block-generated-files; do
+  [ "$(run_hook ".claude/hooks/${h}.sh" "${nomatch}")" = 0 ] && ok "${h} exits 0 on non-matching file" || bad "${h} exits 0 on non-matching file"
+done
+[ "$(run_hook .claude/hooks/docs-drift.sh '{}')" = 0 ] && ok "docs-drift no-op while unfilled" || bad "docs-drift no-op while unfilled"
+
+# syntax-check: bad shell file exits 2, good one exits 0.
+printf 'if then fi (\n' >bad.sh; printf 'echo hi\n' >good.sh
+[ "$(run_hook .claude/hooks/syntax-check-shell-ruby.sh "{\"tool_input\":{\"file_path\":\"${repo}/bad.sh\"}}")" = 2 ] && ok "syntax-check exits 2 on bad shell" || bad "syntax-check exits 2 on bad shell"
+[ "$(run_hook .claude/hooks/syntax-check-shell-ruby.sh "{\"tool_input\":{\"file_path\":\"${repo}/good.sh\"}}")" = 0 ] && ok "syntax-check exits 0 on good shell" || bad "syntax-check exits 0 on good shell"
+
+# block-generated: unfilled is inert; once filled it exits 2 on a match.
+sed -i.bak -e 's#{{PROTECTED_GLOB_1}}#docs/*#' .claude/hooks/block-generated-files.sh && rm .claude/hooks/block-generated-files.sh.bak
+[ "$(run_hook .claude/hooks/block-generated-files.sh "{\"tool_input\":{\"file_path\":\"${repo}/docs/x.html\"}}")" = 2 ] && ok "block-generated exits 2 on protected path" || bad "block-generated exits 2 on protected path"
+[ "$(run_hook .claude/hooks/block-generated-files.sh "{\"tool_input\":{\"file_path\":\"${repo}/lib/x.rb\"}}")" = 0 ] && ok "block-generated exits 0 on other path" || bad "block-generated exits 0 on other path"
+
+# docs-drift: filled in, a watched change with a failing command exits 2; stop_hook_active exits 0.
+sed -i.bak -e "s#{{WATCHED_FILES_REGEX}}#README\\\\.md#" -e "s#{{DOCS_CHECK_COMMAND}}#echo drift; false#" .claude/hooks/docs-drift.sh && rm .claude/hooks/docs-drift.sh.bak
+printf 'changed\n' >>README.md
+[ "$(run_hook .claude/hooks/docs-drift.sh '{}')" = 2 ] && ok "docs-drift exits 2 when check fails" || bad "docs-drift exits 2 when check fails"
+[ "$(run_hook .claude/hooks/docs-drift.sh '{"stop_hook_active":true}')" = 0 ] && ok "docs-drift loop guard" || bad "docs-drift loop guard"
+git checkout -q README.md
+
+# lint-ruby bad probe (only with rubocop installed).
+if (cd "${repo}" && rubocop --version) >/dev/null 2>&1; then
+  printf 'AllCops:\n  NewCops: disable\n' >.rubocop.yml; printf 'def foo(\n' >bad.rb
+  [ "$(run_hook .claude/hooks/lint-ruby.sh "{\"tool_input\":{\"file_path\":\"${repo}/bad.rb\"}}")" = 2 ] && ok "lint-ruby exits 2 on unfixable offense" || bad "lint-ruby exits 2 on unfixable offense"
+else
+  echo "skip - lint-ruby probe (rubocop missing or not runnable from a plain bash shell, e.g. an unset mise shim)"
+fi
+
+# Second run without --force must skip everything and not change files.
+sum1="$(cat CLAUDE.md .claude/settings.json | shasum)"
+"${ROOT}/bin/apply-template" "${repo}" --hooks lint-ruby --owner @other >"${work}/run2.out" 2>&1
+check "second run exits 0" test $? -eq 0
+check "second run skips CLAUDE.md" grep -q '^  CLAUDE.md$' <(sed -n '/^Skipped/,/^Placeholders/p' "${work}/run2.out")
+check "second run leaves files unchanged" test "$(cat CLAUDE.md .claude/settings.json | shasum)" = "${sum1}"
+check ".gitignore lines not duplicated" test "$(grep -c '^CLAUDE.local.md$' .gitignore)" = 1
+check "--force overwrites" bash -c "'${ROOT}/bin/apply-template' '${repo}' --owner @other --force >/dev/null && grep -q '@other' .github/CODEOWNERS"
+
+# Each hook option alone, in fresh repos; bad option rejected.
+for h in lint-ruby syntax-check block-generated docs-drift; do
+  d="${work}/solo-${h}"; mkdir -p "${d}"
+  "${ROOT}/bin/apply-template" "${d}" --hooks "${h}" >/dev/null 2>&1
+  check "--hooks ${h}: valid settings with 1 hook" test "$(jq '[.hooks[][].hooks[]] | length' "${d}/.claude/settings.json")" = 1
+done
+"${ROOT}/bin/apply-template" "${work}/solo-lint-ruby" --hooks nope >/dev/null 2>&1; check "unknown hook rejected" test $? -ne 0
+
+# Opt-in agents: none by default, installed only when asked, unknown rejected.
+d="${work}/agents-none"; mkdir -p "${d}"; "${ROOT}/bin/apply-template" "${d}" >/dev/null 2>&1
+check "no --agents: no agent installed" test ! -e "${d}/.claude/agents"
+check "no --hooks: no hooks registered" test "$(jq '[.hooks[]?[]?.hooks[]?] | length' "${d}/.claude/settings.json")" = 0
+d="${work}/agents-yes"; mkdir -p "${d}"; "${ROOT}/bin/apply-template" "${d}" --agents security-reviewer >/dev/null 2>&1
+check "--agents security-reviewer installs the agent" test -f "${d}/.claude/agents/security-reviewer.md"
+check "agent has project name filled" grep -q 'agents-yes' "${d}/.claude/agents/security-reviewer.md"
+"${ROOT}/bin/apply-template" "${work}/agents-none" --agents nope >/dev/null 2>&1; check "unknown agent rejected" test $? -ne 0
+check "unknown agent writes nothing" test ! -e "${work}/agents-none/.claude/agents"
+
+# Merge into an existing settings.json.
+m="${work}/merge"; mkdir -p "${m}/.claude"
+cat >"${m}/.claude/settings.json" <<'JSON'
+{
+  "model": "opus",
+  "env": {"FOO": "bar"},
+  "permissions": {"allow": ["Bash(git status)"], "deny": ["Bash(rm *)"]},
+  "hooks": {"PostToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "echo mine"}]}]}
+}
+JSON
+"${ROOT}/bin/apply-template" "${m}" --hooks syntax-check,docs-drift >"${work}/merge1.out" 2>&1
+check "merge run exits 0" test $? -eq 0
+S="${m}/.claude/settings.json"
+check "merge: still valid JSON" jq empty "${S}"
+check "merge: extra keys preserved" jq -e '.model == "opus" and .env.FOO == "bar" and .permissions.deny == ["Bash(rm *)"]' "${S}"
+check "merge: existing allow entry preserved" jq -e '.permissions.allow == ["Bash(git status)"]' "${S}"
+check "merge: existing hook first, ours appended" jq -e '.hooks.PostToolUse[0].hooks[0].command == "echo mine" and (.hooks.PostToolUse | length) == 2' "${S}"
+check "merge: Stop hook added once" jq -e '(.hooks.Stop | length) == 1' "${S}"
+check "merge output lists merged hooks" grep -q 'hook syntax-check' <(sed -n '/^Merged/,/^Already/p' "${work}/merge1.out")
+cp "${S}" "${work}/merge.before"
+"${ROOT}/bin/apply-template" "${m}" --hooks syntax-check,docs-drift >"${work}/merge2.out" 2>&1
+check "second merge run exits 0" test $? -eq 0
+check "second merge run is a no-op (bytes identical)" cmp -s "${S}" "${work}/merge.before"
+check "second run reports hooks already present" grep -q 'hook docs-drift' <(sed -n '/^Already/,/^Agents/p' "${work}/merge2.out")
+check "no stray temp files in .claude" test -z "$(ls -A "${m}/.claude" | grep -v -e '^settings.json$' -e '^hooks$')"
+
+# Invalid existing JSON is refused and left untouched.
+b="${work}/badjson"; mkdir -p "${b}/.claude"; printf '{ "model": oops,\n' >"${b}/.claude/settings.json"
+cp "${b}/.claude/settings.json" "${work}/bad.before"
+"${ROOT}/bin/apply-template" "${b}" --hooks lint-ruby >"${work}/bad.out" 2>&1; rc=$?
+check "invalid JSON: refused (nonzero exit)" test "${rc}" -ne 0
+check "invalid JSON: file unchanged" cmp -s "${b}/.claude/settings.json" "${work}/bad.before"
+check "invalid JSON: clear message" grep -q 'not valid JSON' "${work}/bad.out"
+check "invalid JSON: nothing else written" test ! -e "${b}/CLAUDE.md" -a ! -e "${b}/.claude/hooks"
+
+# The personal Macdown hook is not part of the template.
+check "no Macdown file anywhere" test -z "$(find "${ROOT}" -path "${ROOT}/.git" -prune -o -iname '*macdown*' -print)"
+check "no hooks/optional dir" test ! -e "${ROOT}/hooks/optional"
+
+# No history change in the target.
+check "target HEAD unchanged" test "$(git rev-parse HEAD)" = "${before}"
+check "target still has one commit" test "$(git rev-list --count HEAD)" = 1
+
+echo; [ "${fails}" -eq 0 ] && echo "all passed" || echo "${fails} failure(s)"
+exit "${fails}"

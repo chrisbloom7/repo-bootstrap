@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+# Copy the Claude Code project template into a target repo. Never runs git commit/push and
+# never touches anything outside the target directory.
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+usage() {
+  echo "usage: apply-template <target-repo> [--hooks lint-ruby,syntax-check,block-generated,docs-drift] [--agents security-reviewer] [--owner @name] [--force]" >&2
+  exit 64
+}
+
+target="" hooks="" agents="" owner="" force=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --hooks) [ $# -ge 2 ] || usage; hooks="$2"; shift 2 ;;
+    --agents) [ $# -ge 2 ] || usage; agents="$2"; shift 2 ;;
+    --owner) [ $# -ge 2 ] || usage; owner="$2"; shift 2 ;;
+    --force) force=1; shift ;;
+    -h | --help) usage ;;
+    -*) echo "unknown option: $1" >&2; usage ;;
+    *) [ -z "${target}" ] || usage; target="$1"; shift ;;
+  esac
+done
+[ -n "${target}" ] && [ -d "${target}" ] || { echo "target must be an existing directory" >&2; usage; }
+command -v jq >/dev/null 2>&1 || { echo "apply-template needs jq" >&2; exit 1; }
+if [ -n "${owner}" ] && ! [[ "${owner}" =~ ^@[A-Za-z0-9_./-]+$ ]]; then
+  echo "--owner must look like @user or @org/team" >&2; exit 64
+fi
+target="$(cd "${target}" && pwd)"
+project="$(basename "${target}")"
+
+hook_file() {   # name -> script, event, matcher
+  case "$1" in
+    lint-ruby) script=lint-ruby.sh event=PostToolUse matcher="Edit|Write" ;;
+    syntax-check) script=syntax-check-shell-ruby.sh event=PostToolUse matcher="Edit|Write" ;;
+    block-generated) script=block-generated-files.sh event=PreToolUse matcher="Edit|Write" ;;
+    docs-drift) script=docs-drift.sh event=Stop matcher="" ;;
+    *) echo "unknown hook: $1 (choose from lint-ruby, syntax-check, block-generated, docs-drift)" >&2; exit 64 ;;
+  esac
+}
+IFS=, read -r -a hook_list <<<"${hooks}"
+for h in ${hook_list[@]+"${hook_list[@]}"}; do hook_file "${h}"; done   # validate before writing anything
+
+agent_file() {   # name -> agent file (opt-in; add new agents here)
+  case "$1" in
+    security-reviewer) agent=security-reviewer.md ;;
+    *) echo "unknown agent: $1 (choose from security-reviewer)" >&2; exit 64 ;;
+  esac
+}
+IFS=, read -r -a agent_list <<<"${agents}"
+for a in ${agent_list[@]+"${agent_list[@]}"}; do agent_file "${a}"; done
+
+# An existing settings.json is merged into, so it must be a JSON object; refuse before writing anything.
+settings="${target}/.claude/settings.json"
+if [ -e "${settings}" ] && ! jq -e 'type == "object"' "${settings}" >/dev/null 2>&1; then
+  echo "refusing: ${settings} is not valid JSON (or not a JSON object); fix it and rerun. Nothing was changed." >&2
+  exit 1
+fi
+
+created=() skipped=() merged=() present=()
+place() {   # place <source> <relative-dest>: copy unless it exists (or --force)
+  local dest="${target}/$2"
+  if [ -e "${dest}" ] && [ "${force}" -ne 1 ]; then skipped+=("$2"); return 1; fi
+  mkdir -p "$(dirname "${dest}")" && cp "$1" "${dest}" && created+=("$2")
+}
+fill() {   # fill <file> KEY VALUE: replace {{KEY}} literally (awk ENVIRON avoids sed/escape pitfalls)
+  KEY="{{$2}}" VAL="$3" awk 'BEGIN{k=ENVIRON["KEY"];v=ENVIRON["VAL"]} {
+    out=""; while ((i=index($0,k))>0) { out=out substr($0,1,i-1) v; $0=substr($0,i+length(k)) } print out $0 }' \
+    "$1" >"$1.tmp" && mv "$1.tmp" "$1"
+}
+
+place "${ROOT}/template/CLAUDE.md" CLAUDE.md && fill "${target}/CLAUDE.md" PROJECT_NAME "${project}"
+if place "${ROOT}/template/.github/CODEOWNERS" .github/CODEOWNERS && [ -n "${owner}" ]; then
+  fill "${target}/.github/CODEOWNERS" OWNER "${owner}"
+fi
+for a in ${agent_list[@]+"${agent_list[@]}"}; do
+  agent_file "${a}"
+  place "${ROOT}/agents/${agent}" ".claude/agents/${agent}" && fill "${target}/.claude/agents/${agent}" PROJECT_NAME "${project}"
+done
+
+for h in ${hook_list[@]+"${hook_list[@]}"}; do
+  hook_file "${h}"
+  place "${ROOT}/hooks/${script}" ".claude/hooks/${script}" && chmod +x "${target}/.claude/hooks/${script}"
+done
+
+# settings.json: create from the baseline when missing, then merge into it either way. Merging keeps every
+# existing key, appends only what is missing (existing entries first, nothing reordered or removed), works on
+# a temp copy in the same directory, validates it, and only then mv's it over the original (atomic).
+[ -e "${settings}" ] || place "${ROOT}/template/.claude/settings.json" .claude/settings.json
+tmp="$(mktemp "${settings}.XXXXXX")" && cp -p "${settings}" "${tmp}" || { echo "cannot create temp file next to ${settings}" >&2; exit 1; }
+edit() {   # edit <jq args...>: apply a jq filter to the temp copy in place
+  jq "$@" "${tmp}" >"${tmp}.new" && mv "${tmp}.new" "${tmp}" || { rm -f "${tmp}" "${tmp}.new"; echo "settings merge failed; ${settings} unchanged" >&2; exit 1; }
+}
+while IFS= read -r entry; do
+  [ -n "${entry}" ] || continue
+  if jq -e --argjson a "${entry}" '(.permissions.allow // []) | index($a)' "${tmp}" >/dev/null; then
+    present+=("permissions.allow: ${entry}")
+  else
+    edit --argjson a "${entry}" '.permissions.allow = ((.permissions.allow // []) + [$a])'
+    merged+=("permissions.allow: ${entry}")
+  fi
+done < <(jq -c '.permissions.allow[]?' "${ROOT}/template/.claude/settings.json")
+for h in ${hook_list[@]+"${hook_list[@]}"}; do
+  hook_file "${h}"
+  cmd="\"\$CLAUDE_PROJECT_DIR\"/.claude/hooks/${script}"
+  if jq -e --arg ev "${event}" --arg cmd "${cmd}" '[.hooks[$ev][]?.hooks[]?.command] | index($cmd)' "${tmp}" >/dev/null; then
+    present+=("hook ${h} (${event})")
+  else
+    edit --arg ev "${event}" --arg m "${matcher}" --arg cmd "${cmd}" \
+      '.hooks[$ev] = ((.hooks[$ev] // []) + [({matcher: $m, hooks: [{type: "command", command: $cmd}]} | if .matcher == "" then del(.matcher) else . end)])'
+    merged+=("hook ${h} (${event})")
+  fi
+done
+if ! jq empty "${tmp}" 2>/dev/null; then rm -f "${tmp}"; echo "merged settings.json failed validation; ${settings} unchanged" >&2; exit 1; fi
+if cmp -s "${settings}" "${tmp}"; then rm -f "${tmp}"; else mv "${tmp}" "${settings}"; fi
+
+# .gitignore: append each missing line (with the snippet's comment header once).
+gi="${target}/.gitignore" added=0
+while IFS= read -r line; do
+  [ -n "${line}" ] || continue
+  grep -qxF -- "${line}" "${gi}" 2>/dev/null && continue
+  if [ "${added}" -eq 0 ]; then
+    [ -s "${gi}" ] && printf '\n' >>"${gi}"
+    grep -m1 '^#' "${ROOT}/template/.gitignore.snippet" >>"${gi}"
+  fi
+  printf '%s\n' "${line}" >>"${gi}"; added=1
+done < <(grep -v '^#' "${ROOT}/template/.gitignore.snippet")
+[ "${added}" -eq 1 ] && created+=(".gitignore (lines appended)") || skipped+=(".gitignore (lines already present)")
+
+echo "Created:"; printf '  %s\n' ${created[@]+"${created[@]}"}
+echo "Skipped (already exist; use --force to overwrite):"; printf '  %s\n' ${skipped[@]+"${skipped[@]}"}
+echo "Merged into .claude/settings.json:"; printf '  %s\n' ${merged[@]+"${merged[@]}"}
+echo "Already present in .claude/settings.json:"; printf '  %s\n' ${present[@]+"${present[@]}"}
+echo "Agents installed: ${agents:-none (opt in with --agents security-reviewer)}"
+echo "Placeholders left to fill by hand:"
+(cd "${target}" && grep -rnoE '\{\{[A-Z_0-9]+\}\}' CLAUDE.md .github/CODEOWNERS .claude 2>/dev/null | sort -u) | sed 's/^/  /'
+echo "Nothing was committed or pushed. Review with: git -C ${target} status"

@@ -1,0 +1,4 @@
+# Changes here run or steer Claude Code on a reviewer's machine; see CLAUDE.md.
+/.claude/ {{OWNER}}
+/CLAUDE.md {{OWNER}}
+/.github/CODEOWNERS {{OWNER}}
