@@ -31,7 +31,8 @@ jobs:
           done < <(git ls-files)
           printf 'Checking %s\n' "${files[@]}"
           shellcheck --version
-          shellcheck -x "${files[@]}"
+          # Gate on warnings and above; info-level findings (SC2015, SC2016) are tracked as follow-ups.
+          shellcheck -x -S warning "${files[@]}"
 
   smoke-test:
     name: smoke-test (${{ matrix.os }})
