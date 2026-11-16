@@ -5,11 +5,11 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 usage() {
-  echo "usage: bootstrap-repo <target-repo> [--hooks lint-ruby,syntax-check,block-generated,docs-drift] [--agents security-reviewer] [--owner @name] [--purpose \"<text>\"] [--contributing-doc <path-or-url>] [--force]" >&2
+  echo "usage: bootstrap-repo <target-repo> [--hooks lint-ruby,syntax-check,block-generated,docs-drift] [--agents security-reviewer] [--owner @name] [--purpose \"<text>\"] [--contributing-doc <path-or-url>] [--ci [--test-command \"<cmd>\"]] [--force]" >&2
   exit 64
 }
 
-target="" hooks="" agents="" owner="" purpose="" contributing_doc="" force=0
+target="" hooks="" agents="" owner="" purpose="" contributing_doc="" ci=0 test_command="" force=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --hooks) [ $# -ge 2 ] || usage; hooks="$2"; shift 2 ;;
@@ -17,6 +17,8 @@ while [ $# -gt 0 ]; do
     --owner) [ $# -ge 2 ] || usage; owner="$2"; shift 2 ;;
     --purpose) [ $# -ge 2 ] || usage; purpose="$2"; shift 2 ;;
     --contributing-doc) [ $# -ge 2 ] || usage; contributing_doc="$2"; shift 2 ;;
+    --ci) ci=1; shift ;;
+    --test-command) [ $# -ge 2 ] || usage; test_command="$2"; shift 2 ;;
     --force) force=1; shift ;;
     -h | --help) usage ;;
     -*) echo "unknown option: $1" >&2; usage ;;
@@ -27,6 +29,9 @@ done
 command -v jq >/dev/null 2>&1 || { echo "bootstrap-repo needs jq" >&2; exit 1; }
 if [ -n "${owner}" ] && ! [[ "${owner}" =~ ^@[A-Za-z0-9_./-]+$ ]]; then
   echo "--owner must look like @user or @org/team" >&2; exit 64
+fi
+if [ -n "${test_command}" ] && [ "${ci}" -ne 1 ]; then
+  echo "--test-command needs --ci" >&2; exit 64
 fi
 target="$(cd "${target}" && pwd)"
 project="$(basename "${target}")"
@@ -97,6 +102,12 @@ fi
 if place "${ROOT}/template/.github/CODEOWNERS" .github/CODEOWNERS && [ -n "${owner}" ]; then
   fill "${target}/.github/CODEOWNERS" OWNER "${owner}"
 fi
+if [ "${ci}" -eq 1 ]; then
+  if place "${ROOT}/template/.github/workflows/ci.yml" .github/workflows/ci.yml && [ -n "${test_command}" ]; then
+    fill "${target}/.github/workflows/ci.yml" TEST_COMMAND "${test_command}"
+  fi
+  place "${ROOT}/template/.github/dependabot.yml" .github/dependabot.yml
+fi
 for a in ${agent_list[@]+"${agent_list[@]}"}; do
   agent_file "${a}"
   place "${ROOT}/agents/${agent}" ".claude/agents/${agent}" && fill "${target}/.claude/agents/${agent}" PROJECT_NAME "${project}"
@@ -160,7 +171,7 @@ echo "Nothing was committed or pushed. Review with: git -C ${target} status"
 if [ "${claude_placed}" -eq 0 ] && { [ -n "${purpose}" ] || [ -n "${contributing_doc}" ]; }; then
   echo "Note: CLAUDE.md already existed, so --purpose / --contributing-doc were not applied (edit it by hand, or use --force to overwrite)."
 fi
-unfilled="$(cd "${target}" && grep -rnoE '\{\{[A-Z_0-9]+\}\}' CLAUDE.md .github/CODEOWNERS .claude 2>/dev/null | sort -u | sed 's/^\([^:]*:[0-9]*\):/\1: /')"
+unfilled="$(cd "${target}" && grep -rnoE '\{\{[A-Z_0-9]+\}\}' CLAUDE.md .github/CODEOWNERS .github/workflows .claude 2>/dev/null | sort -u | sed 's/^\([^:]*:[0-9]*\):/\1: /')"
 if [ -n "${unfilled}" ]; then
   echo
   echo "UNFILLED PLACEHOLDERS ($(printf '%s\n' "${unfilled}" | wc -l | tr -d ' ')), as file:line: placeholder"
