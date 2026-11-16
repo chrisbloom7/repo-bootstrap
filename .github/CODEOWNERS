@@ -1,0 +1,7 @@
+# Changes here run or steer Claude Code on a reviewer's machine, or ship into other repos; see CLAUDE.md.
+/.claude/ @chrisbloom7
+/CLAUDE.md @chrisbloom7
+/.github/CODEOWNERS @chrisbloom7
+/hooks/ @chrisbloom7
+/bin/ @chrisbloom7
+/template/ @chrisbloom7
