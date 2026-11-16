@@ -505,13 +505,24 @@ patch_bodies() {
 }
 # Usage errors for --skip.
 new_case skip-usage false false true true true read false
-for args in "--skip bogus" "--skip " "--skip merge-settings,bogus" "--skip merge-settings," "--skip"; do
-  # shellcheck disable=SC2086
-  "${CFG}" o/r ${args} >/dev/null 2>"${work}/su.err"; rc=$?
-  if [ "${rc}" -eq 64 ]; then ok "'${args}' exits 64"; else bad "'${args}' exits 64 (got ${rc})"; fi
-done
-"${CFG}" o/r --skip "" >/dev/null 2>&1; rc=$?
-if [ "${rc}" -eq 64 ]; then ok "--skip with an empty value exits 64"; else bad "--skip with an empty value exits 64 (got ${rc})"; fi
+# skip_usage <label> <value> [shell]: --skip with that exact value exits 64 and prints the usage text.
+skip_usage() {
+  local rc
+  "${3:-bash}" "${CFG}" o/r --skip "$2" >/dev/null 2>"${work}/su.err"; rc=$?
+  if [ "${rc}" -eq 64 ] && grep -q '^usage:' "${work}/su.err"; then ok "$1 exits 64 with usage"; else bad "$1 exits 64 with usage (got ${rc})"; fi
+}
+skip_usage "unknown step" "bogus"
+skip_usage "empty value" ""
+skip_usage "known then unknown step" "merge-settings,bogus"
+skip_usage "leading comma" ",workflow-token"
+skip_usage "doubled comma" "workflow-token,,security"
+skip_usage "trailing comma" "merge-settings,"
+skip_usage "value with a space" "merge-settings delete-branch"
+skip_usage "value with a newline" $'workflow-token\nbogus'
+skip_usage "newline-only value" $'\n'
+if [ -x /bin/bash ]; then skip_usage "newline-only value (/bin/bash)" $'\n' /bin/bash; fi
+"${CFG}" o/r --skip >/dev/null 2>&1; rc=$?
+if [ "${rc}" -eq 64 ]; then ok "--skip with no argument exits 64"; else bad "--skip with no argument exits 64 (got ${rc})"; fi
 "${CFG}" o/r --skip bogus >/dev/null 2>"${work}/su.err"
 check "unknown step error lists the valid names" grep -q 'merge-settings delete-branch workflow-token security sha-pinning branch-ruleset tag-ruleset' "${work}/su.err"
 check "usage text lists --skip" grep -q -- '--skip <step>' "${work}/su.err"

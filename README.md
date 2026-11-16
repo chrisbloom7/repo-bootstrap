@@ -94,7 +94,7 @@ Flags:
 - `--skip <step>[,<step>...]`: leave steps out of this run (comma-separated, or repeat the flag). Steps:
   `merge-settings` (merge-method settings), `delete-branch` (`delete_branch_on_merge`), `workflow-token`,
   `security`, `sha-pinning` (wins over `--sha-pinning`), `branch-ruleset` and `tag-ruleset`. A skipped step
-  makes no reads or writes of its own and prints `skipped: <step>`; an unknown step exits 64. A repo
+  makes no reads or writes of its own and prints `skipped: <step>`; an unknown step exits 64. `--skip branch-ruleset` also makes `--bypass-pr` have no effect on the default-branch ruleset. A repo
   whose `develop`-to-`main` release PRs need `develop` kept, and whose one ruleset already covers both
   branches, takes `--skip delete-branch,branch-ruleset`.
 - `--backup-dir <dir>`: where backups go; the default is `${XDG_CACHE_HOME:-$HOME/.cache}/repo-bootstrap`.

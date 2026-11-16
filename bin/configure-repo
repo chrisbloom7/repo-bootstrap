@@ -23,10 +23,12 @@ while [ $# -gt 0 ]; do
     --sha-pinning) SHA_PINNING=1 ;;
     --skip)
       [ $# -ge 2 ] && [ -n "$2" ] || usage
-      case "$2" in ,*|*,|*,,*) usage ;; esac
+      case "$2" in ,*|*,|*,,*|*[[:space:]]*) usage ;; esac
       IFS=, read -ra steps <<<"$2"
-      for step in "${steps[@]}"; do
-        case " ${SKIP_STEPS} " in *" ${step} "*) ;; *) usage ;; esac
+      for step in ${steps[@]+"${steps[@]}"}; do
+        known=0
+        for s in ${SKIP_STEPS}; do [ "${s}" = "${step}" ] && known=1; done
+        [ "${known}" -eq 1 ] || usage
         case "${SKIPPED}" in *" ${step} "*) ;; *) SKIPPED="${SKIPPED}${step} " ;; esac
       done
       shift ;;
