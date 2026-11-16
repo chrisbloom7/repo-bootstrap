@@ -84,3 +84,9 @@ untouched. The `lint-ruby` probe runs only when `rubocop` works from a plain bas
 
 To cut a versioned release of a project, use the `chrisbloom7-development:release` skill from the
 `ai-tools` plugin. It is not part of this template.
+
+## Out of scope (follow-ups)
+
+- A Rails and `wt` (Worktrunk) variant, including `.config/wt.toml` hooks and the studio-app rubocop
+  hook.
+- Plugin-based skills (shared skills delivered through a plugin instead of copied files).
