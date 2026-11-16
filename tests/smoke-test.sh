@@ -218,6 +218,11 @@ cn="${work}/ci-no"; mkdir -p "${cn}"
 check "--ci without --test-command lists {{TEST_COMMAND}} as unfilled" grep -qE '^  .github/workflows/ci.yml:[0-9]+: \{\{TEST_COMMAND\}\}$' "${work}/ci2.out"
 "${ROOT}/bin/bootstrap-repo" "${work}/ci-no" --test-command x >/dev/null 2>&1; rc=$?
 check "--test-command without --ci exits 64" test "${rc}" -eq 64
+cm="${work}/ci-multiline"; mkdir -p "${cm}"
+"${ROOT}/bin/bootstrap-repo" "${cm}" --ci --test-command $'make a\nb: c' >"${work}/ci4.out" 2>&1; rc=$?
+check "multi-line --test-command exits 64" test "${rc}" -eq 64
+check "multi-line --test-command message says single line" grep -q 'single line' "${work}/ci4.out"
+check "multi-line --test-command writes nothing" test -z "$(ls -A "${cm}")"
 cx="${work}/ci-existing"; mkdir -p "${cx}/.github/workflows"; printf 'name: mine\n' >"${cx}/.github/workflows/ci.yml"
 "${ROOT}/bin/bootstrap-repo" "${cx}" --ci --test-command x >"${work}/ci3.out" 2>&1
 check "existing ci.yml keeps its bytes" test "$(cat "${cx}/.github/workflows/ci.yml")" = "name: mine"
