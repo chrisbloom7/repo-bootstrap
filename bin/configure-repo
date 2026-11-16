@@ -34,13 +34,17 @@ log() { echo "   - $*"; }
 # gh_get <path>: print the JSON at a GitHub API path.
 gh_get() { "${GH_BIN}" api "$1"; }
 
+# Backups are never overwritten: every file name carries this run's UTC time and process id.
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)-$$"
+VERIFY_FAILED=0
+
 BACKED_UP=0
 backup_once() {
   [ "${BACKED_UP}" -eq 0 ] || return 0
   local dir="${BACKUP_DIR}/${OWNER}__${REPO}"
-  mkdir -p "${dir}" && printf '%s\n' "${REPO_JSON}" >"${dir}/repo-before.json" || { echo "configure-repo: cannot write backup in ${dir}" >&2; exit 1; }
+  mkdir -p "${dir}" && printf '%s\n' "${REPO_JSON}" >"${dir}/repo-before-${STAMP}.json" || { echo "configure-repo: cannot write backup in ${dir}" >&2; exit 1; }
   BACKED_UP=1
-  log "backed up current settings to ${dir}/repo-before.json"
+  log "backed up current settings to ${dir}/repo-before-${STAMP}.json"
 }
 
 # gh_mut <METHOD> <path> <json-body>: dry run prints "would METHOD path"; --apply sends the call.
@@ -127,23 +131,25 @@ list_rulesets() {
 backup_ruleset() {
   [ "${APPLY}" -eq 1 ] || return 0
   local dir="${BACKUP_DIR}/${OWNER}__${REPO}"
-  mkdir -p "${dir}" && printf '%s\n' "$2" >"${dir}/ruleset-$1-before.json" || { echo "configure-repo: cannot write backup in ${dir}" >&2; exit 1; }
-  log "backed up ruleset $1 to ${dir}/ruleset-$1-before.json"
+  mkdir -p "${dir}" && printf '%s\n' "$2" >"${dir}/ruleset-$1-before-${STAMP}.json" || { echo "configure-repo: cannot write backup in ${dir}" >&2; exit 1; }
+  log "backed up ruleset $1 to ${dir}/ruleset-$1-before-${STAMP}.json"
 }
 
-# verify_ruleset <id> <sent-json>: re-read after --apply; the rules, merge methods and bypass modes must match.
+# verify_ruleset <id> <sent-json>: re-read after --apply; the conditions, rules, merge methods and bypass modes must match.
 verify_ruleset() {
   [ "${APPLY}" -eq 1 ] || return 0
   local got
-  got="$(gh_get "repos/${OWNER}/${REPO}/rulesets/$1" 2>/dev/null)" || { log "VERIFY FAILED: cannot re-read ruleset $1"; return 0; }
+  got="$(gh_get "repos/${OWNER}/${REPO}/rulesets/$1" 2>/dev/null)" || { VERIFY_FAILED=1; log "VERIFY FAILED: cannot re-read ruleset $1"; return 0; }
   if jq -e --argjson sent "$2" '
       def pr: .rules[]? | select(.type == "pull_request") | .parameters.allowed_merge_methods;
       .enforcement == $sent.enforcement
+      and .conditions == $sent.conditions
       and (($sent.rules | map(.type)) - (.rules | map(.type)) | length == 0)
       and ([$sent | pr] == [pr])
       and ((.bypass_actors | map(.bypass_mode)) == ($sent.bypass_actors | map(.bypass_mode)))' <<<"${got}" >/dev/null; then
     log "ruleset $1 verified"
   else
+    VERIFY_FAILED=1
     log "VERIFY FAILED: ruleset $1 does not match what was sent"
   fi
 }
@@ -154,11 +160,13 @@ verify_created() {
   if list_rulesets | jq -e --arg t "$1" --arg n "$2" 'any(.[]; .target == $t and .name == $n)' >/dev/null; then
     log "ruleset '$2' verified"
   else
+    VERIFY_FAILED=1
     log "VERIFY FAILED: ruleset '$2' not found after create"
   fi
 }
 
-# Branch ruleset on the default branch. None: create. One: merge the baseline in place. Two or more: skip.
+# Branch ruleset on the default branch. Only a ruleset that targets exactly the default branch is merged in place;
+# broader or excluding ones are left alone. None covering: create. One: merge in place. Two or more: skip.
 ensure_branch_ruleset() {
   local default green=0 listing bid detail count=0 id before after
   default="$(jq -r '.default_branch // "main"' <<<"${REPO_JSON}")"
@@ -166,9 +174,18 @@ ensure_branch_ruleset() {
   # Only branch rulesets that cover the default branch count; others are neither counted nor modified.
   for bid in $(jq -r '.[] | select(.target == "branch") | .id' <<<"${listing}"); do
     detail="$(gh_get "repos/${OWNER}/${REPO}/rulesets/${bid}")" || { echo "configure-repo: cannot read ruleset ${bid}" >&2; exit 1; }
-    if jq -e --arg d "refs/heads/${default}" '(.conditions.ref_name.include // []) | any(. == "~DEFAULT_BRANCH" or . == "~ALL" or . == $d)' <<<"${detail}" >/dev/null; then
-      count=$((count + 1)); id="${bid}"; before="${detail}"
-    fi
+    # Covering: include names only the default branch and exclude does not. Exit 0 covering, 1 not, else unidentifiable.
+    jq -e --arg d "refs/heads/${default}" '
+      if (.conditions.ref_name.include | type) != "array" or ((.conditions.ref_name.exclude // []) | type) != "array"
+      then error("unreadable conditions") else
+        (.conditions.ref_name.include | length > 0 and all(. == "~DEFAULT_BRANCH" or . == $d))
+        and ((.conditions.ref_name.exclude // []) | any(. == "~DEFAULT_BRANCH" or . == $d) | not)
+      end' <<<"${detail}" >/dev/null 2>&1
+    case $? in
+      0) count=$((count + 1)); id="${bid}"; before="${detail}" ;;
+      1) ;;
+      *) echo "configure-repo: cannot tell which branches ruleset ${bid} covers (unreadable conditions); aborting" >&2; exit 1 ;;
+    esac
   done
   if [ "${count}" -ge 2 ]; then
     log "SKIP branch ruleset: ${count} rulesets cover the default branch; change nothing"
@@ -244,3 +261,8 @@ ensure_security
 ensure_sha_pinning
 ensure_branch_ruleset
 ensure_tag_ruleset
+
+if [ "${VERIFY_FAILED}" -ne 0 ]; then
+  echo "configure-repo: verification failed for at least one ruleset; see VERIFY FAILED above" >&2
+  exit 1
+fi

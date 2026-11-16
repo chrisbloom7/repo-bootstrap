@@ -68,14 +68,14 @@ bin/configure-repo <owner/repo> [--apply] [--tags] [--bypass-pr] [--sha-pinning]
 This is the only script here that contacts GitHub. It is a **dry run unless `--apply`**: it prints what
 it would change and sends no write. It needs `jq` and an authenticated `gh` with admin rights on the
 repo, and exits 64 on usage errors. It is idempotent: it reads the current state and changes only the
-differences, so a second run reports nothing.
+differences, so a second run reports no changes (the header and any `SKIP ci-gate` note still print).
 
 What it applies:
 
 - Repo settings: merge commits only (squash and rebase off) and `delete_branch_on_merge`.
 - Actions: the default workflow token is read-only and "can approve pull requests" is off.
 - Secret scanning and push protection, on public repos only.
-- A ruleset on the default branch: block deletion and non-fast-forward, require a pull request (0
+- A ruleset on the default branch (see Safety for which existing rulesets are edited): block deletion and non-fast-forward, require a pull request (0
   approvals, merge commits only, code-owner review), require signed commits and require the `ci-gate`
   check.
 
@@ -85,7 +85,8 @@ Flags:
 - `--tags`: also create a `release tags` ruleset for `v*` (blocks deletion, non-fast-forward and update)
   when the repo has no tag ruleset.
 - `--bypass-pr`: turn existing bypass actors with mode `always` (except deploy keys) into `pull_request`
-  mode, so they can bypass only through a pull request.
+  mode, so they can bypass only through a pull request. On a ruleset the script creates, its default
+  bypass actor (repository admins) gets `pull_request` mode instead of `always`.
 - `--sha-pinning`: set `sha_pinning_required` so workflows must pin actions to a full commit SHA. It
   sends the current `enabled` and `allowed_actions` back with it; this was verified live on
   `chrisbloom7/repo-bootstrap` (2026-11-16), where `allowed_actions` stayed `all`.
@@ -96,14 +97,19 @@ Safety:
 - `ci-gate` is required only once a `ci-gate` check run has succeeded on the default branch; requiring
   it earlier would block every PR. Until then the ruleset is created or updated without it, with a
   `SKIP ci-gate` note, and a later run adds it.
-- Only branch rulesets that cover the default branch count. With none it creates one; with exactly one
-  it merges the baseline into it, keeping every other rule and parameter; with two or more it skips and
-  changes nothing.
+- Only a branch ruleset that targets exactly the default branch (`~DEFAULT_BRANCH` or
+  `refs/heads/<default>` and nothing else, not excluding it) is edited in place. Anything broader
+  (`~ALL`, globs, mixed lists) or excluding the default branch is left untouched and gets its own
+  dedicated `main` ruleset next to it. With no such ruleset it creates `main`; with exactly one it
+  merges the baseline into it, keeping every other rule and parameter; with two or more it skips and
+  changes nothing. A ruleset whose conditions cannot be read aborts the run.
 - A failed read, or a ruleset whose rules cannot be read (for example a token without admin rights),
   aborts without making any further change (anything applied earlier in the run stays applied).
-- Before the first change, `--apply` saves the current state under
-  `<backup-dir>/<owner>__<repo>/` (`repo-before.json`, and `ruleset-<id>-before.json` before a ruleset
-  is updated), then re-reads a ruleset after writing it and prints `VERIFY FAILED` on a mismatch.
+- Before the first change, `--apply` saves the repo settings JSON, and each ruleset's JSON before it is
+  updated, under `<backup-dir>/<owner>__<repo>/` as `repo-before-<UTC time>-<pid>.json` and
+  `ruleset-<id>-before-<UTC time>-<pid>.json`. Files are never overwritten, so a re-run keeps the earlier
+  backups. The workflow-token and actions-permissions state is not backed up. After writing a ruleset it
+  re-reads it, and on a mismatch prints `VERIFY FAILED` and exits 1 once the remaining steps finish.
 
 Order for a new repo: run `bin/bootstrap-repo --ci`, merge a PR so `ci-gate` goes green on the default
 branch, then run `bin/configure-repo --apply`. Run it earlier and the ruleset is created without the

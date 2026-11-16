@@ -97,7 +97,7 @@ check "public repo: a PATCH carries secret_scanning" any_body_has '.security_and
 check "public repo: push protection enabled" any_body_has '.security_and_analysis.secret_scanning_push_protection.status == "enabled"'
 check "no sha_pinning call without the flag" no_body_mentions 'sha_pinning_required'
 check "no PUT to actions/permissions without the flag" bash -c "test -s '${STUB_DIR}/calls.log' && ! grep -qx 'PUT repos/o/r/actions/permissions' '${STUB_DIR}/calls.log'"
-check "backup written before mutation" test -s "${work}/cache/repo-bootstrap/o__r/repo-before.json"
+check "backup written before mutation" bash -c "ls '${work}'/cache/repo-bootstrap/o__r/repo-before-*Z-*.json"
 
 # Private repo: no secret scanning calls.
 new_case private true false true true true write true
@@ -213,7 +213,7 @@ check "existing ruleset: PUT keeps unknown rule, approvals, code owner setting" 
 check "existing ruleset: PUT keeps bypass actors unchanged" any_body_has '.bypass_actors == [{actor_id:5, actor_type:"RepositoryRole", bypass_mode:"always"},{actor_id:7, actor_type:"Team", bypass_mode:"pull_request"}]'
 check "existing ruleset: PUT payload has exactly the documented keys" any_body_has 'keys == ["bypass_actors","conditions","enforcement","name","rules","target"]'
 check "existing ruleset: ci-gate red adds no status check" no_body_mentions 'required_status_checks'
-check "existing ruleset: backup holds the original" bash -c "test \"\$(jq -cS . '${work}/cache/repo-bootstrap/o__r/ruleset-1-before.json')\" = \"\$(jq -cS . <<<'${orig}')\""
+check "existing ruleset: backup holds the original" bash -c "test \"\$(jq -cS . '${work}'/cache/repo-bootstrap/o__r/ruleset-1-before-*Z-*.json)\" = \"\$(jq -cS . <<<'${orig}')\""
 check "existing ruleset: verified" grep -Eq 'ruleset .*verified$' "${work}/rs.out"
 n1="$(call_count)"
 "${CFG}" o/r --apply >/dev/null 2>&1
@@ -334,13 +334,91 @@ n1="$(call_count)"
 "${CFG}" o/r --apply >/dev/null 2>&1
 [ "$(call_count)" = "${n1}" ] && ok "release-only ruleset: second --apply makes no calls" || bad "release-only ruleset: second --apply makes no calls"
 
-# Covering by explicit branch name and by ~ALL counts as the default-branch ruleset.
-for inc in '["refs/heads/main"]' '["~ALL"]'; do
-  new_case rs-cover true true true false false read false
-  set_rulesets "$(matching_ruleset | jq -c --argjson i "${inc}" '.conditions.ref_name.include = $i')"
+# Covering means: include only ~DEFAULT_BRANCH / refs/heads/<default>, default branch not excluded.
+new_case rs-cover true true true false false read false
+set_rulesets "$(matching_ruleset | jq -c '.conditions.ref_name.include = ["refs/heads/main"]')"
+"${CFG}" o/r --apply >/dev/null 2>&1
+check "include refs/heads/main: covering and matching, no calls" no_calls
+new_case rs-cover-ex true true true false false read false
+set_rulesets "$(matching_ruleset | jq -c '.conditions.ref_name.exclude = ["refs/heads/release/*"]')"
+"${CFG}" o/r --apply >/dev/null 2>&1
+check "include ~DEFAULT_BRANCH, exclude release/*: still covering, no calls" no_calls
+
+# Broader or excluding rulesets are left alone; a dedicated main ruleset is created next to them.
+for cond in '{"include":["~ALL"],"exclude":[]}' '{"include":["~ALL"],"exclude":["~DEFAULT_BRANCH"]}' \
+            '{"include":["refs/heads/release/*","~DEFAULT_BRANCH"],"exclude":[]}' '{"include":["refs/heads/*"],"exclude":[]}' \
+            '{"include":["~DEFAULT_BRANCH"],"exclude":["refs/heads/main"]}'; do
+  new_case rs-broad true true true false false read false
+  set_rulesets "$(matching_ruleset | jq -c --argjson c "${cond}" '.conditions.ref_name = $c | .rules |= map(select(.type != "required_signatures"))')"
+  "${CFG}" o/r --apply >"${work}/broad.out" 2>&1
+  check "non-covering ${cond}: POST of a dedicated main ruleset" grep -qx 'POST repos/o/r/rulesets' "${STUB_DIR}/calls.log"
+  check "non-covering ${cond}: new body targets only the default branch" any_body_has '.name == "main" and .conditions.ref_name.include == ["~DEFAULT_BRANCH"]'
+  check "non-covering ${cond}: no PUT to the existing ruleset" bash -c "test -s '${STUB_DIR}/calls.log' && ! grep -q '^PUT' '${STUB_DIR}/calls.log'"
+  n1="$(call_count)"
   "${CFG}" o/r --apply >/dev/null 2>&1
-  check "covering include ${inc}: matching, no calls" no_calls
+  [ "$(call_count)" = "${n1}" ] && ok "non-covering ${cond}: second --apply makes no calls" || bad "non-covering ${cond}: second --apply makes no calls"
 done
+
+# Unidentifiable conditions abort without any write.
+for variant in 'include-string:.conditions.ref_name.include = "~DEFAULT_BRANCH"' 'exclude-string:.conditions.ref_name.exclude = "x"' \
+               'no-conditions:del(.conditions)' 'no-ref-name:del(.conditions.ref_name)'; do
+  new_case "rs-bad-${variant%%:*}" true true true false false read false
+  set_rulesets "$(matching_ruleset | jq -c "${variant#*:}")"
+  "${CFG}" o/r --apply >"${work}/bad.out" 2>&1; rc=$?
+  if [ "${rc}" -ne 0 ]; then ok "${variant%%:*}: exits non-zero"; else bad "${variant%%:*}: exits non-zero"; fi
+  check "${variant%%:*}: message printed" grep -q 'cannot tell which branches ruleset 1 covers' "${work}/bad.out"
+  check "${variant%%:*}: zero mutating calls" no_calls
+done
+new_case rs-bad-json true true true false false read false
+echo 'not json' >"${STUB_DIR}/repos__o__r__rulesets__1.json"
+"${CFG}" o/r --apply >"${work}/bad.out" 2>&1; rc=$?
+if [ "${rc}" -ne 0 ]; then ok "non-JSON detail: exits non-zero"; else bad "non-JSON detail: exits non-zero"; fi
+check "non-JSON detail: message printed" grep -q 'cannot tell which branches ruleset 1 covers' "${work}/bad.out"
+check "non-JSON detail: zero mutating calls" no_calls
+
+# Backups: timestamped, never overwritten, nothing written by a dry run.
+new_case bk true true true false false read false
+set_rulesets "$(matching_ruleset | jq -c '.rules |= map(select(.type != "required_signatures" and .type != "required_status_checks"))')"
+ci_gate red
+bkdir="${work}/cache/repo-bootstrap/o__r"
+rm -rf "${bkdir}"
+"${CFG}" o/r >"${work}/bk.out" 2>&1
+check "dry run: a change was pending" grep -q 'would PUT repos/o/r/rulesets/1' "${work}/bk.out"
+check "dry run: no backup directory" test ! -e "${bkdir}"
+"${CFG}" o/r --apply >/dev/null 2>&1
+ci_gate green
+"${CFG}" o/r --apply >/dev/null 2>&1
+check "two applies: two ruleset backups" test "$(ls "${bkdir}"/ruleset-1-before-*Z-*.json | wc -l | tr -d ' ')" = 2
+check "two applies: two repo backups" test "$(ls "${bkdir}"/repo-before-*Z-*.json | wc -l | tr -d ' ')" = 2
+check "two applies: no unstamped backup names" test ! -e "${bkdir}/repo-before.json" -a ! -e "${bkdir}/ruleset-1-before.json"
+check "two applies: exactly one ruleset backup holds the original (no signatures)" bash -c "test \"\$(jq -s '[.[] | select(all(.rules[]; .type != \"required_signatures\"))] | length' '${bkdir}'/ruleset-1-before-*Z-*.json)\" = 1"
+check "two applies: the other ruleset backup holds the first run's result" bash -c "test \"\$(jq -s '[.[] | select(any(.rules[]; .type == \"required_signatures\"))] | length' '${bkdir}'/ruleset-1-before-*Z-*.json)\" = 1"
+
+# VERIFY FAILED: wrapper rewrites the fixture after a ruleset PUT.
+cat >"${work}/gh-drift" <<WRAP
+#!/usr/bin/env bash
+"${ROOT}/tests/fixtures/gh-stub" "\$@"; rc=\$?
+if [ "\${2:-}" = "-X" ] && [ "\${3:-}" = PUT ] && [[ "\${4:-}" == */rulesets/* ]]; then
+  f="\${STUB_DIR}/\${4//\//__}.json"
+  jq "\${POST_PUT_JQ}" "\${f}" >"\${f}.tmp" && command mv -f "\${f}.tmp" "\${f}"
+fi
+exit \${rc}
+WRAP
+chmod +x "${work}/gh-drift"
+for drift in '.conditions.ref_name.include = ["refs/heads/other"]' '.rules |= map(select(.type != "required_signatures"))'; do
+  new_case rs-drift true true true false false read false
+  set_rulesets "$(matching_ruleset | jq -c '.rules |= map(select(.type != "required_signatures"))')"
+  POST_PUT_JQ="${drift}" GH="${work}/gh-drift" "${CFG}" o/r --apply >"${work}/drift.out" 2>"${work}/drift.err"; rc=$?
+  check "drift ${drift}: the PUT happened" grep -qx 'PUT repos/o/r/rulesets/1' "${STUB_DIR}/calls.log"
+  check "drift ${drift}: VERIFY FAILED printed" grep -q 'VERIFY FAILED' "${work}/drift.out"
+  if [ "${rc}" -ne 0 ]; then ok "drift ${drift}: exits non-zero"; else bad "drift ${drift}: exits non-zero"; fi
+  check "drift ${drift}: summary on stderr" grep -q 'verification failed' "${work}/drift.err"
+done
+new_case rs-nodrift true true true false false read false
+set_rulesets "$(matching_ruleset | jq -c '.rules |= map(select(.type != "required_signatures"))')"
+POST_PUT_JQ='.' GH="${work}/gh-drift" "${CFG}" o/r --apply >"${work}/drift.out" 2>&1; rc=$?
+if [ "${rc}" -eq 0 ]; then ok "no drift: exits 0"; else bad "no drift: exits 0"; fi
+check "no drift: verified printed" grep -Eq 'ruleset 1 verified$' "${work}/drift.out"
 
 # Disabled covering ruleset: note logged, enforcement left alone.
 new_case rs-disabled true true true false false read false
