@@ -100,7 +100,7 @@ Safety:
   it merges the baseline into it, keeping every other rule and parameter; with two or more it skips and
   changes nothing.
 - A failed read, or a ruleset whose rules cannot be read (for example a token without admin rights),
-  aborts without changing any ruleset (settings applied earlier in the run stay applied).
+  aborts without making any further change (anything applied earlier in the run stays applied).
 - Before the first change, `--apply` saves the current state under
   `<backup-dir>/<owner>__<repo>/` (`repo-before.json`, and `ruleset-<id>-before.json` before a ruleset
   is updated), then re-reads a ruleset after writing it and prints `VERIFY FAILED` on a mismatch.
