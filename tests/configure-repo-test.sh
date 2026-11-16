@@ -490,5 +490,152 @@ check "PUT then re-read fails: the PUT happened" grep -qx 'PUT repos/o/r/ruleset
 check "PUT then re-read fails: VERIFY FAILED: cannot re-read" grep -q 'VERIFY FAILED: cannot re-read ruleset 1' "${work}/nr.out"
 if [ "${rc}" -eq 1 ]; then ok "PUT then re-read fails: exits 1"; else bad "PUT then re-read fails: exits 1 (got ${rc})"; fi
 
+# --skip. gh-reads wraps the stub and logs every read path to reads.log (the stub itself logs only mutating calls).
+cat >"${work}/gh-reads" <<WRAP
+#!/usr/bin/env bash
+if [ "\${1:-}" = api ] && [ "\${2:-}" != "-X" ]; then echo "\${2}" >>"\${STUB_DIR}/reads.log"; fi
+exec "${ROOT}/tests/fixtures/gh-stub" "\$@"
+WRAP
+chmod +x "${work}/gh-reads"
+read_count() { grep -cxF "$1" "${STUB_DIR}/reads.log" 2>/dev/null; }
+# patch_bodies: every saved body of a PATCH repos/o/r call, one JSON per line.
+patch_bodies() {
+  local n
+  for n in $(grep -nx 'PATCH repos/o/r' "${STUB_DIR}/calls.log" | cut -d: -f1); do jq -c . "${STUB_DIR}/body-${n}.json"; done
+}
+# Usage errors for --skip.
+new_case skip-usage false false true true true read false
+# skip_usage <label> <value> [shell]: --skip with that exact value exits 64 and prints the usage text.
+skip_usage() {
+  local rc
+  "${3:-bash}" "${CFG}" o/r --skip "$2" >/dev/null 2>"${work}/su.err"; rc=$?
+  if [ "${rc}" -eq 64 ] && grep -q '^usage:' "${work}/su.err"; then ok "$1 exits 64 with usage"; else bad "$1 exits 64 with usage (got ${rc})"; fi
+}
+skip_usage "unknown step" "bogus"
+skip_usage "empty value" ""
+skip_usage "known then unknown step" "merge-settings,bogus"
+skip_usage "leading comma" ",workflow-token"
+skip_usage "doubled comma" "workflow-token,,security"
+skip_usage "trailing comma" "merge-settings,"
+skip_usage "value with a space" "merge-settings delete-branch"
+skip_usage "value with a newline" $'workflow-token\nbogus'
+skip_usage "newline-only value" $'\n'
+if [ -x /bin/bash ]; then skip_usage "newline-only value (/bin/bash)" $'\n' /bin/bash; fi
+"${CFG}" o/r --skip >/dev/null 2>&1; rc=$?
+if [ "${rc}" -eq 64 ]; then ok "--skip with no argument exits 64"; else bad "--skip with no argument exits 64 (got ${rc})"; fi
+"${CFG}" o/r --skip bogus >/dev/null 2>"${work}/su.err"
+check "unknown step error lists the valid names" grep -q 'merge-settings delete-branch workflow-token security sha-pinning branch-ruleset tag-ruleset' "${work}/su.err"
+check "usage text lists --skip" grep -q -- '--skip <step>' "${work}/su.err"
+check "usage errors made no calls" no_calls
+
+# Comma list and repeated flag both accumulate.
+new_case skip-list false false true true true write true
+"${CFG}" o/r --apply --skip workflow-token,security --skip merge-settings >"${work}/sk.out" 2>&1; rc=$?
+if [ "${rc}" -eq 0 ]; then ok "comma list plus repeated flag exits 0"; else bad "comma list plus repeated flag exits 0 (got ${rc})"; fi
+for st in workflow-token security merge-settings; do check "skipped: ${st} printed" grep -qx "   - skipped: ${st}" "${work}/sk.out"; done
+check "delete-branch not printed as skipped" bash -c "! grep -q 'skipped: delete-branch' '${work}/sk.out'"
+check "list: only the delete-branch PATCH was sent" test "$(call_count)" = 1
+check "list: that PATCH carries only delete_branch_on_merge" test "$(patch_bodies)" = '{"delete_branch_on_merge":true}'
+
+# Partial skip of the shared PATCH.
+new_case skip-del true false true true true read false
+"${CFG}" o/r --apply --skip delete-branch >/dev/null 2>&1; rc=$?
+if [ "${rc}" -eq 0 ]; then ok "--skip delete-branch exits 0"; else bad "--skip delete-branch exits 0"; fi
+check "delete-branch skipped: PATCH has the merge keys" any_body_has '.allow_merge_commit == true and .allow_squash_merge == false and .allow_rebase_merge == false'
+check "delete-branch skipped: PATCH has no delete_branch_on_merge key" any_body_has 'has("allow_squash_merge") and (has("delete_branch_on_merge") | not)'
+check "delete-branch skipped: exactly one PATCH" test "$(patch_bodies | wc -l | tr -d ' ')" = 1
+new_case skip-merge true false true true true read false
+"${CFG}" o/r --apply --skip merge-settings >/dev/null 2>&1
+check "merge-settings skipped: PATCH is only delete_branch_on_merge" test "$(patch_bodies)" = '{"delete_branch_on_merge":true}'
+new_case skip-both true false true true true write true
+"${CFG}" o/r --apply --skip delete-branch,merge-settings >"${work}/sk.out" 2>&1; rc=$?
+if [ "${rc}" -eq 0 ]; then ok "both repo steps skipped exits 0"; else bad "both repo steps skipped exits 0"; fi
+check "both repo steps skipped: no repo PATCH" bash -c "test -f '${STUB_DIR}/repos__o__r.json' && ! grep -qx 'PATCH repos/o/r' '${STUB_DIR}/calls.log'"
+check "both repo steps skipped (companion): workflow PUT still sent" grep -qx 'PUT repos/o/r/actions/permissions/workflow' "${STUB_DIR}/calls.log"
+# Idempotence of the partial skip: a repo with delete_branch_on_merge already true and merge keys wrong still gets only the merge keys.
+new_case skip-idem true true true true true read false
+"${CFG}" o/r --apply --skip delete-branch >/dev/null 2>&1
+check "delete-branch skipped, already on: PATCH has merge keys only" any_body_has 'has("allow_squash_merge") and (has("delete_branch_on_merge") | not)'
+
+# workflow-token, security, sha-pinning.
+new_case skip-wt false false true false false write true
+GH="${work}/gh-reads" "${CFG}" o/r --apply --skip workflow-token >/dev/null 2>&1
+check "workflow-token skipped: no workflow PUT" bash -c "test -s '${STUB_DIR}/calls.log' && ! grep -qx 'PUT repos/o/r/actions/permissions/workflow' '${STUB_DIR}/calls.log'"
+check "workflow-token skipped: the workflow permissions were not read" test "$(read_count repos/o/r/actions/permissions/workflow)" = 0
+check "workflow-token skipped (companion): repo was read" test "$(read_count repos/o/r)" = 1
+new_case skip-sec false false true false false read false
+"${CFG}" o/r --apply --skip security >/dev/null 2>&1
+check "security skipped: calls were made" test -s "${STUB_DIR}/calls.log"
+check "security skipped: no body mentions secret_scanning" no_body_mentions 'secret_scanning'
+new_case skip-sec-c false false true false false read false
+"${CFG}" o/r --apply >/dev/null 2>&1
+check "security not skipped (companion): body mentions secret_scanning" any_body_has '.security_and_analysis.secret_scanning.status == "enabled"'
+new_case skip-sha true true true false false write true
+GH="${work}/gh-reads" "${CFG}" o/r --apply --skip sha-pinning --sha-pinning >"${work}/sk.out" 2>&1; rc=$?
+if [ "${rc}" -eq 0 ]; then ok "skip sha-pinning with --sha-pinning exits 0"; else bad "skip sha-pinning with --sha-pinning exits 0"; fi
+check "skip wins over --sha-pinning: no actions/permissions PUT" bash -c "test -s '${STUB_DIR}/calls.log' && ! grep -qx 'PUT repos/o/r/actions/permissions' '${STUB_DIR}/calls.log'"
+check "skip wins over --sha-pinning: actions/permissions not read" test "$(read_count repos/o/r/actions/permissions)" = 0
+check "skip wins: skipped line printed" grep -qx '   - skipped: sha-pinning' "${work}/sk.out"
+new_case skip-sha-c true true true false false read false
+"${CFG}" o/r --apply --sha-pinning >/dev/null 2>&1
+check "--sha-pinning without skip (companion): the PUT is sent" grep -qx 'PUT repos/o/r/actions/permissions' "${STUB_DIR}/calls.log"
+
+# branch-ruleset.
+new_case skip-br true false true false false read false
+set_rulesets
+GH="${work}/gh-reads" "${CFG}" o/r --apply --skip branch-ruleset >"${work}/sk.out" 2>&1; rc=$?
+if [ "${rc}" -eq 0 ]; then ok "branch-ruleset skipped exits 0"; else bad "branch-ruleset skipped exits 0"; fi
+check "branch-ruleset skipped: skipped line printed" grep -qx '   - skipped: branch-ruleset' "${work}/sk.out"
+check "branch-ruleset skipped: no ruleset POST or PUT" bash -c "test -s '${STUB_DIR}/calls.log' && ! grep -q '^[A-Z]* repos/o/r/rulesets' '${STUB_DIR}/calls.log'"
+check "branch-ruleset skipped: the rulesets listing was not read" test "$(read_count repos/o/r/rulesets)" = 0
+check "branch-ruleset skipped (companion): the repo PATCH still ran" grep -qx 'PATCH repos/o/r' "${STUB_DIR}/calls.log"
+new_case skip-br-c true false true false false read false
+set_rulesets
+"${CFG}" o/r --apply >/dev/null 2>&1
+check "branch-ruleset not skipped (companion): ruleset POST happens" grep -qx 'POST repos/o/r/rulesets' "${STUB_DIR}/calls.log"
+
+# tag-ruleset.
+new_case skip-tag true true true false false read false
+"${CFG}" o/r --apply --skip tag-ruleset --tags >/dev/null 2>&1; rc=$?
+if [ "${rc}" -eq 0 ]; then ok "tag-ruleset skipped exits 0"; else bad "tag-ruleset skipped exits 0"; fi
+check "tag-ruleset skipped: no tag POST" no_calls
+new_case skip-tag-c true true true false false read false
+"${CFG}" o/r --apply --tags >/dev/null 2>&1
+check "--tags without skip (companion): the tag POST happens" any_body_has '.target == "tag"'
+
+# studio-app shape: its one branch ruleset covers main and develop; delete_branch_on_merge stays off.
+new_case skip-studio true false true true false read false
+set_rulesets "$(matching_ruleset | jq -c '.conditions.ref_name.include = ["refs/heads/main","refs/heads/develop"]')"
+GH="${work}/gh-reads" "${CFG}" o/r --apply --skip delete-branch,branch-ruleset >"${work}/sk.out" 2>&1; rc=$?
+if [ "${rc}" -eq 0 ]; then ok "studio-app shape exits 0"; else bad "studio-app shape exits 0 (got ${rc})"; fi
+check "studio-app shape: only the merge-settings PATCH was made" test "$(calls)" = 'PATCH repos/o/r'
+check "studio-app shape: PATCH has no delete_branch_on_merge" any_body_has 'has("allow_squash_merge") and (has("delete_branch_on_merge") | not)'
+check "studio-app shape: reads are the repo and workflow permissions only" test "$(sort "${STUB_DIR}/reads.log" | tr '\n' ' ')" = 'repos/o/r repos/o/r/actions/permissions/workflow '
+check "studio-app shape: both skipped lines printed" bash -c "grep -qx '   - skipped: delete-branch' '${work}/sk.out' && grep -qx '   - skipped: branch-ruleset' '${work}/sk.out'"
+new_case skip-studio-c true false true true false read false
+set_rulesets "$(matching_ruleset | jq -c '.conditions.ref_name.include = ["refs/heads/main","refs/heads/develop"]')"
+"${CFG}" o/r --apply >/dev/null 2>&1
+check "studio-app shape without --skip (companion): delete_branch_on_merge and a ruleset POST happen" bash -c "grep -qx 'POST repos/o/r/rulesets' '${STUB_DIR}/calls.log' && jq -e '.delete_branch_on_merge == true' '${STUB_DIR}'/body-1.json"
+
+# Dry run with --skip.
+new_case skip-dry false false true true true write true
+"${CFG}" o/r --skip delete-branch,workflow-token >"${work}/sk.out" 2>&1; rc=$?
+if [ "${rc}" -eq 0 ]; then ok "dry run with --skip exits 0"; else bad "dry run with --skip exits 0"; fi
+check "dry run with --skip: no mutating calls" no_calls
+for st in delete-branch workflow-token; do check "dry run: skipped: ${st} printed" grep -qx "   - skipped: ${st}" "${work}/sk.out"; done
+check "dry run (companion): would PATCH printed" grep -q 'would PATCH repos/o/r' "${work}/sk.out"
+check "dry run: no workflow PUT planned" bash -c "! grep -q 'would PUT repos/o/r/actions/permissions/workflow' '${work}/sk.out'"
+check "dry run: delete_branch_on_merge not in the plan" bash -c "! grep -q 'delete_branch_on_merge' '${work}/sk.out'"
+
+# A skipped step's unreadable data does not fail the run.
+new_case skip-unread false false true true true read false
+rm -f "${STUB_DIR}/repos__o__r__actions__permissions__workflow.json" "${STUB_DIR}/repos__o__r__rulesets.json"
+"${CFG}" o/r --apply --skip workflow-token,branch-ruleset >/dev/null 2>&1; rc=$?
+if [ "${rc}" -eq 0 ]; then ok "unreadable skipped data: exits 0"; else bad "unreadable skipped data: exits 0 (got ${rc})"; fi
+new_case skip-unread-c false false true true true read false
+rm -f "${STUB_DIR}/repos__o__r__actions__permissions__workflow.json"
+"${CFG}" o/r --apply >/dev/null 2>&1; rc=$?
+if [ "${rc}" -ne 0 ]; then ok "unreadable data without skip (companion): exits non-zero"; else bad "unreadable data without skip (companion): exits non-zero"; fi
+
 echo
 [ "${fails}" -eq 0 ] && echo "All configure-repo checks passed." || { echo "${fails} check(s) failed."; exit 1; }

@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 # configure-repo: apply a GitHub repo-settings baseline through the gh CLI. Dry run unless --apply.
-# Usage: configure-repo <owner/repo> [--apply] [--tags] [--bypass-pr] [--sha-pinning] [--backup-dir <dir>]
+# Usage: configure-repo <owner/repo> [--apply] [--tags] [--bypass-pr] [--sha-pinning] [--skip <step>[,<step>...]] [--backup-dir <dir>]
+# --skip leaves named steps out (repeatable): merge-settings delete-branch workflow-token security sha-pinning branch-ruleset tag-ruleset.
 # Exits 64 on usage errors. Set GH to use a different gh binary (the tests inject a stub).
 set -uo pipefail
 
+SKIP_STEPS="merge-settings delete-branch workflow-token security sha-pinning branch-ruleset tag-ruleset"
+SKIPPED=" "
 usage() {
-  echo "usage: configure-repo <owner/repo> [--apply] [--tags] [--bypass-pr] [--sha-pinning] [--backup-dir <dir>]" >&2
+  echo "usage: configure-repo <owner/repo> [--apply] [--tags] [--bypass-pr] [--sha-pinning] [--skip <step>[,<step>...]] [--backup-dir <dir>]" >&2
+  echo "steps for --skip: ${SKIP_STEPS}" >&2
   exit 64
 }
 
@@ -17,6 +21,17 @@ while [ $# -gt 0 ]; do
     --tags) TAGS=1 ;;
     --bypass-pr) BYPASS_PR=1 ;;
     --sha-pinning) SHA_PINNING=1 ;;
+    --skip)
+      [ $# -ge 2 ] && [ -n "$2" ] || usage
+      case "$2" in ,*|*,|*,,*|*[[:space:]]*) usage ;; esac
+      IFS=, read -ra steps <<<"$2"
+      for step in ${steps[@]+"${steps[@]}"}; do
+        known=0
+        for s in ${SKIP_STEPS}; do [ "${s}" = "${step}" ] && known=1; done
+        [ "${known}" -eq 1 ] || usage
+        case "${SKIPPED}" in *" ${step} "*) ;; *) SKIPPED="${SKIPPED}${step} " ;; esac
+      done
+      shift ;;
     --backup-dir) [ $# -ge 2 ] || usage; BACKUP_DIR="$2"; shift ;;
     -*) usage ;;
     *) [ -z "${target}" ] || usage; target="$1" ;;
@@ -30,6 +45,9 @@ command -v jq >/dev/null 2>&1 || { echo "configure-repo: jq is required" >&2; ex
 GH_BIN="${GH:-gh}"
 
 log() { echo "   - $*"; }
+
+# skipped <step>: 0 when --skip named the step.
+skipped() { case "${SKIPPED}" in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
 
 # gh_get <path>: print the JSON at a GitHub API path.
 gh_get() { "${GH_BIN}" api "$1"; }
@@ -67,10 +85,17 @@ PRIVATE="$(jq -r '.private' <<<"${REPO_JSON}")"
 
 echo "${target} ($([ "${PRIVATE}" = true ] && echo private || echo public)), $([ "${APPLY}" -eq 1 ] && echo apply || echo dry run)"
 
-# Merge settings: merge commits only, delete head branches after merge.
+for step in ${SKIP_STEPS}; do
+  ! skipped "${step}" || log "skipped: ${step}"
+done
+
+# Merge settings: merge commits only, delete head branches after merge. --skip drops the keys of a skipped step.
 ensure_repo_settings() {
   local desired diff
   desired='{"delete_branch_on_merge":true,"allow_merge_commit":true,"allow_squash_merge":false,"allow_rebase_merge":false}'
+  ! skipped delete-branch || desired="$(jq -c 'del(.delete_branch_on_merge)' <<<"${desired}")"
+  ! skipped merge-settings || desired="$(jq -c 'del(.allow_merge_commit, .allow_squash_merge, .allow_rebase_merge)' <<<"${desired}")"
+  [ "${desired}" != '{}' ] || return 0
   diff="$(jq -r --argjson want "${desired}" '. as $cur | [$want | to_entries[] | select($cur[.key] != .value) | "\(.key) \($cur[.key]) -> \(.value)"] | join(", ")' <<<"${REPO_JSON}")"
   [ -z "${diff}" ] && return 0
   log "merge settings: ${diff}"
@@ -79,6 +104,7 @@ ensure_repo_settings() {
 
 # Default workflow token is read-only and cannot approve pull requests.
 ensure_workflow_token() {
+  ! skipped workflow-token || return 0
   local path="repos/${OWNER}/${REPO}/actions/permissions/workflow" cur
   cur="$(gh_get "${path}")" || { echo "configure-repo: cannot read ${path}" >&2; exit 1; }
   jq -e '.default_workflow_permissions == "read" and .can_approve_pull_request_reviews == false' <<<"${cur}" >/dev/null && return 0
@@ -88,6 +114,7 @@ ensure_workflow_token() {
 
 # Secret scanning and push protection: public repos only.
 ensure_security() {
+  ! skipped security || return 0
   [ "${PRIVATE}" = true ] && return 0
   jq -e '.security_and_analysis.secret_scanning.status == "enabled" and .security_and_analysis.secret_scanning_push_protection.status == "enabled"' \
     <<<"${REPO_JSON}" >/dev/null && return 0
@@ -97,7 +124,7 @@ ensure_security() {
 
 # Require actions to be pinned to a full commit SHA (only with --sha-pinning).
 ensure_sha_pinning() {
-  [ "${SHA_PINNING}" -eq 1 ] || return 0
+  [ "${SHA_PINNING}" -eq 1 ] && ! skipped sha-pinning || return 0
   local path="repos/${OWNER}/${REPO}/actions/permissions" cur body
   cur="$(gh_get "${path}")" || { echo "configure-repo: cannot read ${path}" >&2; exit 1; }
   jq -e '.sha_pinning_required == true' <<<"${cur}" >/dev/null && return 0
@@ -168,6 +195,7 @@ verify_created() {
 # Branch ruleset on the default branch. Only a ruleset that targets exactly the default branch is merged in place;
 # broader or excluding ones are left alone. None covering: create. One: merge in place. Two or more: skip.
 ensure_branch_ruleset() {
+  ! skipped branch-ruleset || return 0
   local default green=0 listing bid detail count=0 id before after
   default="$(jq -r '.default_branch // "main"' <<<"${REPO_JSON}")"
   listing="$(list_rulesets)" || exit 1
@@ -240,7 +268,7 @@ ensure_branch_ruleset() {
 
 # Tag ruleset protecting v* tags (only with --tags). Created when no tag ruleset exists.
 ensure_tag_ruleset() {
-  [ "${TAGS}" -eq 1 ] || return 0
+  [ "${TAGS}" -eq 1 ] && ! skipped tag-ruleset || return 0
   local body
   local listing
   listing="$(list_rulesets)" || exit 1
