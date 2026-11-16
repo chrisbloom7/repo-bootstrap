@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Stub gh for tests/configure-repo-test.sh. Never touches the network.
+#   gh api <path>                    prints $STUB_DIR/<path with / as __>.json (exit 1, "gh: Not Found" if absent)
+#   gh api -X <METHOD> <path> ...    appends "<METHOD> <path>" to $STUB_DIR/calls.log, saves stdin to
+#                                    $STUB_DIR/body-<n>.json (n = line number in calls.log), prints {}
+#                                    Stateful: PUT overwrites an existing fixture with the body; POST to an existing
+#                                    list fixture appends the body with id 1000+n and writes <path>__<id>.json.
+set -uo pipefail
+[ "${1:-}" = api ] || { echo "gh-stub: unsupported: $*" >&2; exit 2; }
+shift
+if [ "${1:-}" = "-X" ]; then
+  method="$2"; path="$3"
+  echo "${method} ${path}" >>"${STUB_DIR}/calls.log"
+  n="$(wc -l <"${STUB_DIR}/calls.log" | tr -d ' ')"
+  cat >"${STUB_DIR}/body-${n}.json"
+  f="${STUB_DIR}/${path//\//__}.json"
+  if [ "${method}" = PUT ] && [ -f "${f}" ]; then
+    cp "${STUB_DIR}/body-${n}.json" "${f}"
+  elif [ "${method}" = POST ] && [ -f "${f}" ]; then
+    id=$((1000 + n))
+    jq --argjson id "${id}" '. + {id: $id}' "${STUB_DIR}/body-${n}.json" >"${f%.json}__${id}.json"
+    jq --slurpfile b "${f%.json}__${id}.json" '. + $b' "${f}" >"${f}.tmp" && mv -f "${f}.tmp" "${f}"
+  fi
+  echo '{}'
+  exit 0
+fi
+path="$1"
+f="${STUB_DIR}/${path//\//__}.json"
+[ -f "${f}" ] || { echo "gh: Not Found" >&2; exit 1; }
+cat "${f}"

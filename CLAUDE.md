@@ -2,13 +2,16 @@
 
 repo-bootstrap: a bootstrap for new and existing repos, currently the Claude Code setup.
 `bin/bootstrap-repo` copies `template/` (CLAUDE.md, CODEOWNERS, settings baseline, `.gitignore` lines), plus
-the opt-in `hooks/` and `agents/`, into a target repo and merges the settings. Bash and `jq` only; it never commits or pushes.
+the opt-in `hooks/` and `agents/`, into a target repo and merges the settings; it never commits, pushes or
+contacts the network. `bin/configure-repo` applies a GitHub repo-settings baseline through `gh` (dry run unless
+`--apply`). Bash and `jq` only.
 
 ## Commands
 
 ```bash
 tests/smoke-test.sh                    # full smoke test (runs bootstrap-repo against throwaway repos)
-bash -n bin/bootstrap-repo hooks/*.sh  # syntax check
+bash tests/configure-repo-test.sh      # configure-repo against a stub gh (no network)
+bash -n bin/* hooks/*.sh               # syntax check
 ```
 
 The smoke test writes under `$TMPDIR` (override with `SMOKE_TMPDIR`) and removes it on exit. It
@@ -16,11 +19,16 @@ needs `jq`; the lint-ruby probe is skipped when `rubocop` is missing.
 
 ## Architecture
 
-- `bin/bootstrap-repo`: the only entry point; its hook and agent lists, and the placeholders it fills.
+- `bin/bootstrap-repo`: the entry point for copying the template; its hook and agent lists, and the placeholders it fills.
 - `template/`: files copied into target repos (`CLAUDE.md`, `.claude/settings.json`, `.github/CODEOWNERS`, and the opt-in `--ci` files
   `.github/workflows/ci.yml` and `.github/dependabot.yml`).
+- `bin/configure-repo`: the only script that contacts GitHub (through `gh`; `GH` overrides the binary). Dry run unless `--apply`.
+- `tests/fixtures/gh-stub`: the stub `gh` for `tests/configure-repo-test.sh`. `gh api <path>` prints
+  `$STUB_DIR/<path, / as __>.json`; `gh api -X <METHOD> <path>` logs to `calls.log`, saves the body and prints `{}`. It is
+  stateful: PUT overwrites an existing fixture with the body, and POST appends the body to an existing list fixture
+  with id 1000+n (plus a `<path>__<id>.json` detail fixture). Keep it in step with the API calls `configure-repo` makes.
 - `hooks/`: opt-in hook scripts, installed as `.claude/hooks/` and registered by `bootstrap-repo`.
-- `agents/`: opt-in subagents. `tests/`: the smoke test. `README.md`: user-facing docs.
+- `agents/`: opt-in subagents. `tests/`: `smoke-test.sh` (bootstrap-repo) and `configure-repo-test.sh` (configure-repo). `README.md`: user-facing docs.
 
 ## Gotchas
 
