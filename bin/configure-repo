@@ -99,7 +99,7 @@ ensure_sha_pinning() {
   jq -e '.sha_pinning_required == true' <<<"${cur}" >/dev/null && return 0
   log "sha_pinning_required: $(jq -r 'if .sha_pinning_required == null then "unset" else .sha_pinning_required end' <<<"${cur}") -> true"
   # Send the current enabled and allowed_actions back so the PUT cannot loosen them; null values are dropped.
-  # VERIFY: the endpoint's body semantics (that this body leaves allowed_actions alone) are confirmed only by a live call.
+  # Verified live on chrisbloom7/repo-bootstrap on 2026-11-16: this PUT, with the current enabled and allowed_actions, kept both.
   body="$(jq -c '{enabled, allowed_actions, sha_pinning_required: true} | with_entries(select(.value != null))' <<<"${cur}")"
   gh_mut PUT "${path}" "${body}"
 }

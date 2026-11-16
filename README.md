@@ -87,7 +87,8 @@ Flags:
 - `--bypass-pr`: turn existing bypass actors with mode `always` (except deploy keys) into `pull_request`
   mode, so they can bypass only through a pull request.
 - `--sha-pinning`: set `sha_pinning_required` so workflows must pin actions to a full commit SHA. It
-  sends the current `enabled` and `allowed_actions` back with it.
+  sends the current `enabled` and `allowed_actions` back with it; this was verified live on
+  `chrisbloom7/repo-bootstrap` (2026-11-16), where `allowed_actions` stayed `all`.
 - `--backup-dir <dir>`: where backups go; the default is `${XDG_CACHE_HOME:-$HOME/.cache}/repo-bootstrap`.
 
 Safety:
@@ -99,7 +100,7 @@ Safety:
   it merges the baseline into it, keeping every other rule and parameter; with two or more it skips and
   changes nothing.
 - A failed read, or a ruleset whose rules cannot be read (for example a token without admin rights),
-  aborts before anything is changed.
+  aborts without changing any ruleset (settings applied earlier in the run stay applied).
 - Before the first change, `--apply` saves the current state under
   `<backup-dir>/<owner>__<repo>/` (`repo-before.json`, and `ruleset-<id>-before.json` before a ruleset
   is updated), then re-reads a ruleset after writing it and prints `VERIFY FAILED` on a mismatch.
