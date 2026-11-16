@@ -62,14 +62,14 @@ JSON cannot carry comments, so the baseline `.claude/settings.json` is just an e
 ## Configure the repo on GitHub
 
 ```bash
-bin/configure-repo <owner/repo> [--apply] [--tags] [--bypass-pr] [--sha-pinning] [--backup-dir <dir>]
+bin/configure-repo <owner/repo> [--apply] [--tags] [--bypass-pr] [--sha-pinning] [--skip <step>[,<step>...]] [--backup-dir <dir>]
 ```
 
 This is the only script here that contacts GitHub. It is a **dry run unless `--apply`**: it prints what
 it would change and sends no write. It needs `jq` and an authenticated `gh` with admin rights on the
 repo, and exits 64 on usage errors. It is idempotent: it reads the current state and changes only the
-differences, so a second run reports no changes (the header and any `SKIP ci-gate`, `SKIP branch ruleset`
-or `note: ruleset … enforcement is …` lines still print).
+differences, so a second run reports no changes (the header, any `skipped:` lines and any `SKIP ci-gate`,
+`SKIP branch ruleset` or `note: ruleset … enforcement is …` lines still print).
 
 What it applies:
 
@@ -91,6 +91,12 @@ Flags:
 - `--sha-pinning`: set `sha_pinning_required` so workflows must pin actions to a full commit SHA. It
   sends the current `enabled` and `allowed_actions` back with it; this was verified live on
   `chrisbloom7/repo-bootstrap` (2026-11-16), where `allowed_actions` stayed `all`.
+- `--skip <step>[,<step>...]`: leave steps out of this run (comma-separated, or repeat the flag). Steps:
+  `merge-settings` (merge-method settings), `delete-branch` (`delete_branch_on_merge`), `workflow-token`,
+  `security`, `sha-pinning` (wins over `--sha-pinning`), `branch-ruleset` and `tag-ruleset`. A skipped step
+  makes no reads or writes of its own and prints `skipped: <step>`; an unknown step exits 64. A repo
+  whose `develop`-to-`main` release PRs need `develop` kept, and whose one ruleset already covers both
+  branches, takes `--skip delete-branch,branch-ruleset`.
 - `--backup-dir <dir>`: where backups go; the default is `${XDG_CACHE_HOME:-$HOME/.cache}/repo-bootstrap`.
 
 Safety:
