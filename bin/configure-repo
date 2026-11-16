@@ -25,8 +25,6 @@ while [ $# -gt 0 ]; do
 done
 [[ "${target}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || usage
 OWNER="${target%%/*}"; REPO="${target##*/}"
-# TAGS and BYPASS_PR are consumed by the ruleset functions added later.
-: "${TAGS}" "${BYPASS_PR}"
 
 command -v jq >/dev/null 2>&1 || { echo "configure-repo: jq is required" >&2; exit 1; }
 GH_BIN="${GH:-gh}"
@@ -103,7 +101,130 @@ ensure_sha_pinning() {
   gh_mut PUT "${path}" '{"enabled":true,"sha_pinning_required":true}'
 }
 
+# --- Rulesets -------------------------------------------------------------------------------------
+BYPASS_MODE="always"; [ "${BYPASS_PR}" -eq 1 ] && BYPASS_MODE="pull_request"
+CI_GATE='{"context":"ci-gate","integration_id":15368}'
+PR_PARAMS='{"allowed_merge_methods":["merge"],"dismiss_stale_reviews_on_push":false,"require_code_owner_review":true,"require_extra_approval_for_unattributed_changes":true,"require_last_push_approval":false,"required_approving_review_count":0,"required_review_thread_resolution":false,"required_reviewers":[]}'
+
+# ci_gate_green <branch>: 0 when the branch head has a ci-gate check run with conclusion success.
+ci_gate_green() {
+  gh_get "repos/${OWNER}/${REPO}/commits/$1/check-runs?per_page=100" 2>/dev/null \
+    | jq -e '[.check_runs[]? | select(.name == "ci-gate" and .conclusion == "success")] | length > 0' >/dev/null
+}
+
+# list_rulesets: repository-owned rulesets (inherited organization rulesets cannot be edited here).
+list_rulesets() {
+  local path="repos/${OWNER}/${REPO}/rulesets" out
+  out="$(gh_get "${path}")" || { echo "configure-repo: cannot read ${path}" >&2; exit 1; }
+  jq -c '[.[] | select((.source_type // "Repository") == "Repository")]' <<<"${out}"
+}
+
+# backup_ruleset <id> <json>: save a ruleset before its first mutation (--apply only).
+backup_ruleset() {
+  [ "${APPLY}" -eq 1 ] || return 0
+  local dir="${BACKUP_DIR}/${OWNER}__${REPO}"
+  mkdir -p "${dir}" && printf '%s\n' "$2" >"${dir}/ruleset-$1-before.json" || { echo "configure-repo: cannot write backup in ${dir}" >&2; exit 1; }
+  log "backed up ruleset $1 to ${dir}/ruleset-$1-before.json"
+}
+
+# verify_ruleset <id> <sent-json>: re-read after --apply; the rules, merge methods and bypass modes must match.
+verify_ruleset() {
+  [ "${APPLY}" -eq 1 ] || return 0
+  local got
+  got="$(gh_get "repos/${OWNER}/${REPO}/rulesets/$1" 2>/dev/null)" || { log "VERIFY FAILED: cannot re-read ruleset $1"; return 0; }
+  if jq -e --argjson sent "$2" '
+      def pr: .rules[]? | select(.type == "pull_request") | .parameters.allowed_merge_methods;
+      .enforcement == $sent.enforcement
+      and (($sent.rules | map(.type)) - (.rules | map(.type)) | length == 0)
+      and ([$sent | pr] == [pr])
+      and ((.bypass_actors | map(.bypass_mode)) == ($sent.bypass_actors | map(.bypass_mode)))' <<<"${got}" >/dev/null; then
+    log "ruleset $1 verified"
+  else
+    log "VERIFY FAILED: ruleset $1 does not match what was sent"
+  fi
+}
+
+# verify_created <target> <name>: after a POST, the listing must contain the new ruleset.
+verify_created() {
+  [ "${APPLY}" -eq 1 ] || return 0
+  if list_rulesets | jq -e --arg t "$1" --arg n "$2" 'any(.[]; .target == $t and .name == $n)' >/dev/null; then
+    log "ruleset '$2' verified"
+  else
+    log "VERIFY FAILED: ruleset '$2' not found after create"
+  fi
+}
+
+# Branch ruleset on the default branch. None: create. One: merge the baseline in place. Two or more: skip.
+ensure_branch_ruleset() {
+  local default green=0 ids count id before after
+  default="$(jq -r '.default_branch // "main"' <<<"${REPO_JSON}")"
+  ids="$(list_rulesets | jq -r '.[] | select(.target == "branch") | .id')"
+  count="$(printf '%s' "${ids}" | grep -c .)"
+  if [ "${count}" -ge 2 ]; then
+    log "SKIP branch ruleset: expected at most 1 branch ruleset, found ${count}; change nothing"
+    return 0
+  fi
+  ci_gate_green "${default}" && green=1
+  if [ "${count}" -eq 0 ]; then
+    after="$(jq -n --argjson pr "${PR_PARAMS}" --argjson gate "${CI_GATE}" --argjson green "${green}" --arg mode "${BYPASS_MODE}" '
+      {name: "main", target: "branch", enforcement: "active",
+       conditions: {ref_name: {include: ["~DEFAULT_BRANCH"], exclude: []}},
+       bypass_actors: [{actor_id: 5, actor_type: "RepositoryRole", bypass_mode: $mode}],
+       rules: ([{type: "deletion"}, {type: "non_fast_forward"}, {type: "pull_request", parameters: $pr}, {type: "required_signatures"}]
+               + (if $green == 1 then [{type: "required_status_checks", parameters: {do_not_enforce_on_create: true, required_status_checks: [$gate], strict_required_status_checks_policy: false}}] else [] end))}')"
+    [ "${green}" -eq 1 ] || log "SKIP ci-gate: no green ci-gate check run on ${default} yet (requiring it would block every PR)"
+    log "branch ruleset: create 'main' on the default branch"
+    gh_mut POST "repos/${OWNER}/${REPO}/rulesets" "${after}"
+    verify_created branch main
+    return 0
+  fi
+  id="${ids}"
+  before="$(gh_get "repos/${OWNER}/${REPO}/rulesets/${id}")" || { echo "configure-repo: cannot read ruleset ${id}" >&2; exit 1; }
+  after="$(jq -c --argjson pr "${PR_PARAMS}" --argjson gate "${CI_GATE}" --argjson green "${green}" --argjson bypass_pr "${BYPASS_PR}" '
+    def need($t; $rule): if any(.[]; .type == $t) then . else . + [$rule] end;
+    {name, target, enforcement, conditions, bypass_actors, rules}
+    | .rules |= (need("deletion"; {type: "deletion"})
+        | need("non_fast_forward"; {type: "non_fast_forward"})
+        | need("pull_request"; {type: "pull_request", parameters: $pr})
+        | need("required_signatures"; {type: "required_signatures"})
+        | map(if .type == "pull_request" and .parameters.allowed_merge_methods != ["merge"]
+              then .parameters.allowed_merge_methods = ["merge"] else . end)
+        | if $green == 0 then .
+          else need("required_status_checks"; {type: "required_status_checks", parameters: {do_not_enforce_on_create: true, required_status_checks: [], strict_required_status_checks_policy: false}})
+               | map(if .type == "required_status_checks" and (any(.parameters.required_status_checks[]?; .context == "ci-gate") | not)
+                     then .parameters.required_status_checks += [$gate] else . end)
+          end)
+    | if $bypass_pr == 1 then .bypass_actors |= map(.bypass_mode = "pull_request") else . end' <<<"${before}")"
+  if [ "${green}" -eq 0 ] && ! jq -e 'any(.rules[]; .type == "required_status_checks" and any(.parameters.required_status_checks[]?; .context == "ci-gate"))' <<<"${before}" >/dev/null; then
+    log "SKIP ci-gate: no green ci-gate check run on ${default} yet (requiring it would block every PR)"
+  fi
+  if [ "$(jq -cS '{name, target, enforcement, conditions, bypass_actors, rules}' <<<"${before}")" = "$(jq -cS . <<<"${after}")" ]; then
+    return 0
+  fi
+  log "branch ruleset ${id}: update to the baseline"
+  backup_ruleset "${id}" "${before}"
+  gh_mut PUT "repos/${OWNER}/${REPO}/rulesets/${id}" "${after}"
+  verify_ruleset "${id}" "${after}"
+}
+
+# Tag ruleset protecting v* tags (only with --tags). Created when no tag ruleset exists.
+ensure_tag_ruleset() {
+  [ "${TAGS}" -eq 1 ] || return 0
+  local body
+  list_rulesets | jq -e 'any(.[]; .target == "tag")' >/dev/null && return 0
+  body="$(jq -n '
+    {name: "release tags", target: "tag", enforcement: "active",
+     conditions: {ref_name: {include: ["refs/tags/v*"], exclude: []}},
+     bypass_actors: [{actor_id: 5, actor_type: "RepositoryRole", bypass_mode: "always"}],
+     rules: [{type: "deletion"}, {type: "non_fast_forward"}, {type: "update"}]}')"
+  log "tag ruleset: create 'release tags' (refs/tags/v*)"
+  gh_mut POST "repos/${OWNER}/${REPO}/rulesets" "${body}"
+  verify_created tag "release tags"
+}
+
 ensure_repo_settings
 ensure_workflow_token
 ensure_security
 ensure_sha_pinning
+ensure_branch_ruleset
+ensure_tag_ruleset

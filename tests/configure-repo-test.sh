@@ -22,12 +22,43 @@ new_case() {
   mkdir -p "${STUB_DIR}"
   jq -n --argjson priv "$2" --argjson dbm "$3" --argjson mc "$4" --argjson sq "$5" --argjson rb "$6" \
     '{private:$priv, delete_branch_on_merge:$dbm, allow_merge_commit:$mc, allow_squash_merge:$sq,
-      allow_rebase_merge:$rb, security_and_analysis:null}' >"${STUB_DIR}/repos__o__r.json"
+      allow_rebase_merge:$rb, security_and_analysis:null, default_branch:"main"}' >"${STUB_DIR}/repos__o__r.json"
   jq -n --arg p "$7" --argjson a "$8" '{default_workflow_permissions:$p, can_approve_pull_request_reviews:$a}' \
     >"${STUB_DIR}/repos__o__r__actions__permissions__workflow.json"
   jq -n '{enabled:true, allowed_actions:"all", sha_pinning_required:false}' \
     >"${STUB_DIR}/repos__o__r__actions__permissions.json"
+  # Default rulesets state: one branch ruleset (id 1) that already matches the baseline, ci-gate green.
+  set_rulesets "$(matching_ruleset)"
+  ci_gate green
 }
+# matching_ruleset: a branch ruleset that already satisfies the baseline (with ci-gate required).
+matching_ruleset() {
+  jq -n '{id:1, name:"main", target:"branch", enforcement:"active",
+    conditions:{ref_name:{include:["~DEFAULT_BRANCH"], exclude:[]}},
+    bypass_actors:[{actor_id:5, actor_type:"RepositoryRole", bypass_mode:"always"}],
+    rules:[{type:"deletion"},{type:"non_fast_forward"},
+      {type:"pull_request", parameters:{allowed_merge_methods:["merge"], dismiss_stale_reviews_on_push:false,
+        require_code_owner_review:true, require_extra_approval_for_unattributed_changes:true,
+        require_last_push_approval:false, required_approving_review_count:0,
+        required_review_thread_resolution:false, required_reviewers:[]}},
+      {type:"required_signatures"},
+      {type:"required_status_checks", parameters:{do_not_enforce_on_create:true, strict_required_status_checks_policy:false,
+        required_status_checks:[{context:"ci-gate", integration_id:15368}]}}]}'
+}
+# set_rulesets <json>...: write each ruleset fixture (by its id) and the listing. With no argument, no rulesets.
+set_rulesets() {
+  local rs
+  rm -f "${STUB_DIR}"/repos__o__r__rulesets__*.json
+  for rs in "$@"; do printf '%s' "${rs}" >"${STUB_DIR}/repos__o__r__rulesets__$(jq -r .id <<<"${rs}").json"; done
+  if [ $# -eq 0 ]; then echo '[]'; else printf '%s\n' "$@" | jq -s '[.[] | {id, name, target, enforcement}]'; fi >"${STUB_DIR}/repos__o__r__rulesets.json"
+}
+# ci_gate green|red: the check-runs fixture for the default branch head.
+ci_gate() {
+  jq -n --arg c "$([ "$1" = green ] && echo success || echo failure)" \
+    '{check_runs:[{name:"lint", conclusion:"success"}, {name:"ci-gate", conclusion:$c}]}' \
+    >"${STUB_DIR}/repos__o__r__commits__main__check-runs?per_page=100.json"
+}
+call_count() { wc -l <"${STUB_DIR}/calls.log" 2>/dev/null | tr -d ' '; }
 calls() { cat "${STUB_DIR}/calls.log" 2>/dev/null; }
 # Non-vacuous: the stub fixtures must exist, so an empty calls.log means the script ran and made no calls.
 no_calls() { [ -f "${STUB_DIR}/repos__o__r.json" ] && [ ! -s "${STUB_DIR}/calls.log" ]; }
@@ -102,6 +133,134 @@ check "--sha-pinning already on: zero mutating calls" no_calls
 # Flags reserved for later tasks parse without error.
 new_case later true true true false false read false
 "${CFG}" o/r --tags --bypass-pr --backup-dir "${work}/bk" >/dev/null 2>&1; [ $? -eq 0 ] && ok "--tags/--bypass-pr/--backup-dir accepted" || bad "--tags/--bypass-pr/--backup-dir accepted"
+
+# --- Branch ruleset -----------------------------------------------------------------------------
+BASE_RULE_TYPES='[.rules[].type] | sort == ["deletion","non_fast_forward","pull_request","required_signatures","required_status_checks"]'
+
+new_case rs-create true true true false false read false
+set_rulesets
+"${CFG}" o/r --apply >"${work}/rs.out" 2>&1; rc=$?
+[ "${rc}" -eq 0 ] && ok "no branch ruleset: --apply exits 0" || bad "no branch ruleset: --apply exits 0"
+check "no branch ruleset: POST repos/o/r/rulesets" grep -qx 'POST repos/o/r/rulesets' "${STUB_DIR}/calls.log"
+check "create body: baseline rule types" any_body_has "${BASE_RULE_TYPES}"
+check "create body: name main, target branch, active, default branch" any_body_has '.name == "main" and .target == "branch" and .enforcement == "active" and .conditions.ref_name.include == ["~DEFAULT_BRANCH"]'
+check "create body: merge only, code owner review, 0 approvals" any_body_has '(.rules[] | select(.type == "pull_request") | .parameters) as $p | $p.allowed_merge_methods == ["merge"] and $p.require_code_owner_review == true and $p.required_approving_review_count == 0'
+check "create body: ci-gate check with integration 15368, strict off" any_body_has '(.rules[] | select(.type == "required_status_checks") | .parameters) as $p | $p.required_status_checks == [{context:"ci-gate", integration_id:15368}] and $p.strict_required_status_checks_policy == false and $p.do_not_enforce_on_create == true'
+check "create body: bypass actor 5 always" any_body_has '.bypass_actors == [{actor_id:5, actor_type:"RepositoryRole", bypass_mode:"always"}]'
+check "create: verified" grep -q "verified" "${work}/rs.out"
+n1="$(call_count)"
+"${CFG}" o/r --apply >/dev/null 2>&1
+[ "$(call_count)" = "${n1}" ] && ok "create: second --apply makes no calls" || bad "create: second --apply makes no calls"
+
+new_case rs-create-bp true true true false false read false
+set_rulesets
+"${CFG}" o/r --apply --bypass-pr >/dev/null 2>&1
+check "--bypass-pr create: POST made" grep -qx 'POST repos/o/r/rulesets' "${STUB_DIR}/calls.log"
+check "--bypass-pr create: bypass mode pull_request" any_body_has '.bypass_actors == [{actor_id:5, actor_type:"RepositoryRole", bypass_mode:"pull_request"}]'
+
+new_case rs-create-red true true true false false read false
+set_rulesets
+ci_gate red
+"${CFG}" o/r --apply >"${work}/rs.out" 2>&1
+check "ci-gate red create: POST made" grep -qx 'POST repos/o/r/rulesets' "${STUB_DIR}/calls.log"
+check "ci-gate red create: body has the other rules" any_body_has '[.rules[].type] | sort == ["deletion","non_fast_forward","pull_request","required_signatures"]'
+check "ci-gate red create: body has no required_status_checks" no_body_mentions 'required_status_checks'
+check "ci-gate red create: output says SKIP ci-gate" grep -q 'SKIP ci-gate' "${work}/rs.out"
+
+new_case rs-dry true true true false false read false
+set_rulesets
+"${CFG}" o/r >"${work}/rs.out" 2>&1
+check "ruleset dry run: no mutating calls" no_calls
+check "ruleset dry run: would POST rulesets" grep -q 'would POST repos/o/r/rulesets' "${work}/rs.out"
+
+# Existing ruleset missing required_signatures, with squash allowed, plus an unknown rule and a second bypass actor.
+new_case rs-merge true true true false false read false
+orig="$(matching_ruleset | jq -c '
+  .rules |= (map(select(.type != "required_signatures" and .type != "required_status_checks"))
+             + [{type:"creation"}])
+  | (.rules[] | select(.type == "pull_request") | .parameters) |= (.allowed_merge_methods = ["merge","squash"] | .required_approving_review_count = 2 | .require_code_owner_review = false)
+  | .bypass_actors += [{actor_id:7, actor_type:"Team", bypass_mode:"pull_request"}]')"
+set_rulesets "${orig}"
+ci_gate red
+"${CFG}" o/r --apply >"${work}/rs.out" 2>&1; rc=$?
+[ "${rc}" -eq 0 ] && ok "existing ruleset: --apply exits 0" || bad "existing ruleset: --apply exits 0"
+check "existing ruleset: PUT repos/o/r/rulesets/1" grep -qx 'PUT repos/o/r/rulesets/1' "${STUB_DIR}/calls.log"
+check "existing ruleset: no POST" bash -c "test -s '${STUB_DIR}/calls.log' && ! grep -q '^POST' '${STUB_DIR}/calls.log'"
+check "existing ruleset: PUT adds required_signatures" any_body_has 'any(.rules[]; .type == "required_signatures")'
+check "existing ruleset: PUT narrows merge methods" any_body_has '(.rules[] | select(.type == "pull_request") | .parameters.allowed_merge_methods) == ["merge"]'
+check "existing ruleset: PUT keeps unknown rule, approvals, code owner setting" any_body_has 'any(.rules[]; .type == "creation") and (.rules[] | select(.type == "pull_request") | .parameters | .required_approving_review_count == 2 and .require_code_owner_review == false)'
+check "existing ruleset: PUT keeps bypass actors unchanged" any_body_has '.bypass_actors == [{actor_id:5, actor_type:"RepositoryRole", bypass_mode:"always"},{actor_id:7, actor_type:"Team", bypass_mode:"pull_request"}]'
+check "existing ruleset: PUT payload has exactly the documented keys" any_body_has 'keys == ["bypass_actors","conditions","enforcement","name","rules","target"]'
+check "existing ruleset: ci-gate red adds no status check" no_body_mentions 'required_status_checks'
+check "existing ruleset: backup holds the original" bash -c "test \"\$(jq -cS . '${work}/cache/repo-bootstrap/o__r/ruleset-1-before.json')\" = \"\$(jq -cS . <<<'${orig}')\""
+check "existing ruleset: verified" grep -q 'verified' "${work}/rs.out"
+n1="$(call_count)"
+"${CFG}" o/r --apply >/dev/null 2>&1
+[ "$(call_count)" = "${n1}" ] && ok "existing ruleset: second --apply makes no calls" || bad "existing ruleset: second --apply makes no calls"
+
+# ci-gate green: appended to existing checks, other checks kept.
+new_case rs-gate true true true false false read false
+set_rulesets "$(matching_ruleset | jq -c '(.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks) = [{context:"lint", integration_id:1}]')"
+"${CFG}" o/r --apply >/dev/null 2>&1
+check "existing checks: ci-gate appended, lint kept" any_body_has '(.rules[] | select(.type == "required_status_checks") | .parameters.required_status_checks) == [{context:"lint", integration_id:1},{context:"ci-gate", integration_id:15368}]'
+new_case rs-gate-none true true true false false read false
+set_rulesets "$(matching_ruleset | jq -c '.rules |= map(select(.type != "required_status_checks"))')"
+"${CFG}" o/r --apply >/dev/null 2>&1
+check "no check rule, ci-gate green: rule added with strict off" any_body_has '(.rules[] | select(.type == "required_status_checks") | .parameters) | .required_status_checks == [{context:"ci-gate", integration_id:15368}] and .strict_required_status_checks_policy == false and .do_not_enforce_on_create == true'
+new_case rs-gate-red true true true false false read false
+set_rulesets "$(matching_ruleset | jq -c '.rules |= map(select(.type != "required_status_checks"))')"
+ci_gate red
+"${CFG}" o/r --apply >"${work}/rs.out" 2>&1
+check "no check rule, ci-gate red: no calls" no_calls
+check "no check rule, ci-gate red: SKIP ci-gate printed" grep -q 'SKIP ci-gate' "${work}/rs.out"
+
+# --bypass-pr on an existing ruleset.
+new_case rs-bp true true true false false read false
+"${CFG}" o/r --apply --bypass-pr >/dev/null 2>&1
+check "--bypass-pr existing: PUT sets every bypass mode to pull_request" any_body_has '.bypass_actors == [{actor_id:5, actor_type:"RepositoryRole", bypass_mode:"pull_request"}]'
+
+# Already matching: no calls.
+new_case rs-match true true true false false read false
+"${CFG}" o/r --apply >/dev/null 2>&1
+check "matching ruleset: --apply makes no calls" no_calls
+
+# Two branch rulesets: skip, mutate nothing in branch rulesets.
+new_case rs-two true true true false false read false
+set_rulesets "$(matching_ruleset)" "$(matching_ruleset | jq -c '.id = 2 | .name = "other" | .rules |= map(select(.type != "required_signatures"))')"
+"${CFG}" o/r --apply >"${work}/rs.out" 2>&1; rc=$?
+[ "${rc}" -eq 0 ] && ok "two branch rulesets: exits 0" || bad "two branch rulesets: exits 0"
+check "two branch rulesets: SKIP printed" grep -q 'SKIP' "${work}/rs.out"
+check "two branch rulesets: no calls" no_calls
+"${CFG}" o/r --apply --tags >/dev/null 2>&1
+check "two branch rulesets with --tags: only the tag POST" bash -c "test \"\$(cat '${STUB_DIR}/calls.log')\" = 'POST repos/o/r/rulesets'"
+check "two branch rulesets with --tags: that body is the tag ruleset" any_body_has '.target == "tag"'
+
+# --- Tag ruleset ---------------------------------------------------------------------------------
+new_case tag-create true true true false false read false
+"${CFG}" o/r --apply --tags >"${work}/tag.out" 2>&1
+check "--tags: POST repos/o/r/rulesets" grep -qx 'POST repos/o/r/rulesets' "${STUB_DIR}/calls.log"
+check "--tags: body is the release tags ruleset" any_body_has '.name == "release tags" and .target == "tag" and .enforcement == "active" and .conditions.ref_name.include == ["refs/tags/v*"] and ([.rules[].type] | sort) == ["deletion","non_fast_forward","update"]'
+check "--tags: bypass actor 5 always" any_body_has '.target == "tag" and .bypass_actors == [{actor_id:5, actor_type:"RepositoryRole", bypass_mode:"always"}]'
+check "--tags: verified" grep -q "verified" "${work}/tag.out"
+n1="$(call_count)"
+"${CFG}" o/r --apply --tags >/dev/null 2>&1
+[ "$(call_count)" = "${n1}" ] && ok "--tags: second --apply makes no calls" || bad "--tags: second --apply makes no calls"
+new_case tag-bp true true true false false read false
+"${CFG}" o/r --apply --tags --bypass-pr >/dev/null 2>&1
+check "--tags --bypass-pr: tag bypass stays always" any_body_has '.target == "tag" and .bypass_actors[0].bypass_mode == "always"'
+new_case tag-dry true true true false false read false
+"${CFG}" o/r --tags >"${work}/tag.out" 2>&1
+check "--tags dry run: no calls" no_calls
+check "--tags dry run: would POST" grep -q 'would POST repos/o/r/rulesets' "${work}/tag.out"
+new_case tag-present true true true false false read false
+set_rulesets "$(matching_ruleset)" '{"id":2,"name":"release tags","target":"tag","enforcement":"active"}'
+check "tag ruleset fixture lists a tag ruleset" jq -e 'any(.[]; .target == "tag")' "${STUB_DIR}/repos__o__r__rulesets.json"
+"${CFG}" o/r --apply --tags >/dev/null 2>&1
+check "--tags with an existing tag ruleset: no calls" no_calls
+new_case tag-off true true true false false read false
+check "tag fixture: no tag ruleset present" jq -e 'all(.[]; .target != "tag")' "${STUB_DIR}/repos__o__r__rulesets.json"
+"${CFG}" o/r --apply >/dev/null 2>&1
+check "no --tags: no calls" no_calls
 
 echo
 [ "${fails}" -eq 0 ] && echo "All configure-repo checks passed." || { echo "${fails} check(s) failed."; exit 1; }
