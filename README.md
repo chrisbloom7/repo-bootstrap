@@ -3,7 +3,9 @@
 A bootstrap for new and existing repos. It covers the repo-level Claude Code setup rolled out to the pilot
 repos: a `CLAUDE.md` skeleton, a CODEOWNERS file for the files that steer Claude Code, an empty-ish
 `.claude/settings.json`, a few portable hooks, and an opt-in security-reviewer subagent.
-`bin/bootstrap-repo` copies the pieces into a target repo and fills in what it can.
+`bin/bootstrap-repo` copies the pieces into a target repo and fills in what it can (local files only; it
+never contacts the network). `bin/configure-repo` separately applies a GitHub repo-settings baseline
+through the `gh` CLI.
 
 ## Apply it
 
@@ -57,6 +59,55 @@ JSON cannot carry comments, so the baseline `.claude/settings.json` is just an e
 (`"permissions": {"allow": []}`). Add the project's read-only and test commands there, for example
 `"Bash(bundle exec rspec *)"`.
 
+## Configure the repo on GitHub
+
+```bash
+bin/configure-repo <owner/repo> [--apply] [--tags] [--bypass-pr] [--sha-pinning] [--backup-dir <dir>]
+```
+
+This is the only script here that contacts GitHub. It is a **dry run unless `--apply`**: it prints what
+it would change and sends no write. It needs `jq` and an authenticated `gh` with admin rights on the
+repo, and exits 64 on usage errors. It is idempotent: it reads the current state and changes only the
+differences, so a second run reports nothing.
+
+What it applies:
+
+- Repo settings: merge commits only (squash and rebase off) and `delete_branch_on_merge`.
+- Actions: the default workflow token is read-only and "can approve pull requests" is off.
+- Secret scanning and push protection, on public repos only.
+- A ruleset on the default branch: block deletion and non-fast-forward, require a pull request (0
+  approvals, merge commits only, code-owner review), require signed commits and require the `ci-gate`
+  check.
+
+Flags:
+
+- `--apply`: send the changes (otherwise dry run).
+- `--tags`: also create a `release tags` ruleset for `v*` (blocks deletion, non-fast-forward and update)
+  when the repo has no tag ruleset.
+- `--bypass-pr`: turn existing bypass actors with mode `always` (except deploy keys) into `pull_request`
+  mode, so they can bypass only through a pull request.
+- `--sha-pinning`: set `sha_pinning_required` so workflows must pin actions to a full commit SHA. It
+  sends the current `enabled` and `allowed_actions` back with it.
+- `--backup-dir <dir>`: where backups go; the default is `${XDG_CACHE_HOME:-$HOME/.cache}/repo-bootstrap`.
+
+Safety:
+
+- `ci-gate` is required only once a `ci-gate` check run has succeeded on the default branch; requiring
+  it earlier would block every PR. Until then the ruleset is created or updated without it, with a
+  `SKIP ci-gate` note, and a later run adds it.
+- Only branch rulesets that cover the default branch count. With none it creates one; with exactly one
+  it merges the baseline into it, keeping every other rule and parameter; with two or more it skips and
+  changes nothing.
+- A failed read, or a ruleset whose rules cannot be read (for example a token without admin rights),
+  aborts before anything is changed.
+- Before the first change, `--apply` saves the current state under
+  `<backup-dir>/<owner>__<repo>/` (`repo-before.json`, and `ruleset-<id>-before.json` before a ruleset
+  is updated), then re-reads a ruleset after writing it and prints `VERIFY FAILED` on a mismatch.
+
+Order for a new repo: run `bin/bootstrap-repo --ci`, merge a PR so `ci-gate` goes green on the default
+branch, then run `bin/configure-repo --apply`. Run it earlier and the ruleset is created without the
+required check; re-run it once `ci-gate` has passed.
+
 ## Personal editor or style checks
 
 Personal editor or style checks (for example a hook that enforces a Markdown editor quirk) belong in
@@ -84,6 +135,10 @@ outside branch.
 existing `settings.json` (including refusing invalid JSON), opt-in agents, placeholder filling
 (`--purpose` with awkward text, the hook summary, re-run idempotence, argument errors), and that git history is
 untouched. The `lint-ruby` probe runs only when `rubocop` works from a plain bash shell.
+
+`tests/configure-repo-test.sh` runs `bin/configure-repo` against a stub `gh` (`tests/fixtures/gh-stub`,
+passed in through `GH`), so it never touches the network. It covers dry run versus `--apply`,
+idempotence, the `ci-gate` and ruleset safety cases, backups and argument errors.
 
 ## Releases
 
