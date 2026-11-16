@@ -1,5 +1,7 @@
 # CLAUDE.md
 
+<!-- Optional sections: Architecture, Gotchas and Claude Code setup. Delete any that do not apply. -->
+
 {{PROJECT_NAME}}: {{PURPOSE}}. Read `{{CONTRIBUTING_DOC}}` before opening a PR.
 
 ## Commands
@@ -24,7 +26,7 @@
 ## Claude Code setup
 
 `.claude/settings.json` registers the hooks in `.claude/hooks/`: {{HOOK_SUMMARY}}. Hooks skip
-quietly when a tool they need is missing.
+quietly when a tool they need is missing. Prerequisite: `jq` (the hooks exit quietly without it).
 
 Changes to `.claude/` (hooks, agents and the allowlist) and to this file run or steer Claude Code on
 the machine of whoever opens the repo, so `.github/CODEOWNERS` routes them to the maintainer. When
