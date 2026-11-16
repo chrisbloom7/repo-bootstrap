@@ -1,6 +1,8 @@
 # CLAUDE.md
 
-<!-- Optional sections: Architecture, Gotchas and Claude Code setup. Delete any that do not apply. -->
+<!-- Fill every {{...}} (bootstrap-repo fills PROJECT_NAME, PURPOSE and CONTRIBUTING_DOC when given, and
+HOOK_SUMMARY with --hooks). Optional sections: Architecture, Gotchas and Claude Code setup. Delete any
+that do not apply, including Claude Code setup if no hooks were installed. -->
 
 {{PROJECT_NAME}}: {{PURPOSE}}. Read `{{CONTRIBUTING_DOC}}` before opening a PR.
 
@@ -29,7 +31,7 @@
 
 {{HOOK_SUMMARY}}
 
-Hooks skip quietly when a tool they need is missing. Prerequisite: `jq` (the hooks exit quietly without it).
+Hooks need `jq` to do anything: they exit quietly without it, or without the tool they wrap. The repo itself works without them.
 
 Changes to `.claude/` (hooks, agents and the allowlist) and to this file run or steer Claude Code on
 the machine of whoever opens the repo, so `.github/CODEOWNERS` routes them to the maintainer. When
