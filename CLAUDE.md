@@ -32,3 +32,15 @@ needs `jq`; the lint-ruby probe is skipped when `rubocop` is missing.
 - Personal or user-scope rules do not belong here; see the README's "What belongs at user scope instead".
 - Hooks read the tool call as JSON on stdin and exit quietly without `jq`.
 - The default branch is `main`; changes go through PRs.
+
+## Claude Code setup
+
+`.claude/settings.json` is for working on this repo, not the payload (that is `template/.claude/`).
+Its PostToolUse hook dogfoods `hooks/syntax-check-shell-ruby.sh` directly rather than a copy under
+`.claude/hooks/`.
+
+Changes to `.claude/`, `CLAUDE.md`, `hooks/`, `bin/` and `template/` run or steer Claude Code on the
+machine of whoever opens the repo, or ship into other repos, so `.github/CODEOWNERS` routes them to the
+maintainer. When reviewing an outside PR that touches them, read the diff first
+(`gh pr diff <number> -- .claude CLAUDE.md hooks bin template`) before checking the branch out and
+starting Claude Code there.

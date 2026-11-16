@@ -1,0 +1,22 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(./tests/smoke-test.sh)",
+      "Bash(tests/smoke-test.sh)",
+      "Bash(bash -n *)"
+    ]
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "\"$CLAUDE_PROJECT_DIR\"/hooks/syntax-check-shell-ruby.sh"
+          }
+        ]
+      }
+    ]
+  }
+}
