@@ -9,13 +9,21 @@ target repo and fills in what it can.
 
 ```bash
 bin/apply-template <target-repo> [--hooks lint-ruby,syntax-check,block-generated,docs-drift] \
-  [--agents security-reviewer] [--owner @name] [--force]
+  [--agents security-reviewer] [--owner @name] [--purpose "<text>"] \
+  [--contributing-doc <path-or-url>] [--force]
 ```
 
 - Copies `template/` and the selected `hooks/` into the target. No agent is installed unless asked:
   `--agents security-reviewer` adds `.claude/agents/security-reviewer.md` (comma-separated, so more
   agents can be added later).
-- Fills `{{PROJECT_NAME}}` (from the directory name) and `{{OWNER}}` (from `--owner`).
+- Fills `{{PROJECT_NAME}}` (from the directory name), `{{OWNER}}` (from `--owner`), `{{PURPOSE}}` (from
+  `--purpose`, without the final period), `{{CONTRIBUTING_DOC}}` (from `--contributing-doc`, a path or
+  URL) and `{{HOOK_SUMMARY}}` (a bullet list of the hooks selected with `--hooks`: name, event and the
+  description from line 2 of the hook script, `# <Event> hook: <description>.`, so a new hook needs no
+  second edit). Text passed to `--purpose` and `--contributing-doc` is inserted literally (`/`, `&`,
+  `\`, quotes and newlines are safe). Without `--hooks`, `{{HOOK_SUMMARY}}` stays in place.
+  These values go only into a `CLAUDE.md` created by this run; an existing one is never edited (use
+  `--force` to overwrite it).
 - Registers the selected hooks in `.claude/settings.json`. With no `--hooks` you get no hooks.
 - Merges into an existing `.claude/settings.json` instead of skipping it: every existing key is kept,
   `permissions.allow` gets the template entries it lacks (existing first, deduped), and each selected
@@ -24,8 +32,10 @@ bin/apply-template <target-repo> [--hooks lint-ruby,syntax-check,block-generated
   changes nothing. If the file is not valid JSON the script refuses and changes nothing.
 - Appends `/.claude/settings.local.json` and `CLAUDE.local.md` to `.gitignore` only if missing.
 - Skips other existing files unless `--force`.
-- Prints what it created, skipped and merged (versus already present), and the `{{PLACEHOLDER}}`s left to fill. It never runs
-  `git commit` or `git push` and writes nothing outside the target. It needs `jq`.
+- Prints what it created, skipped and merged (versus already present). It ends with an
+  `UNFILLED PLACEHOLDERS (n)` list of `file:line: {{NAME}}` entries and an `ACTION NEEDED` line with
+  an `rg` command to find them again. It never runs `git commit` or `git push` and writes nothing
+  outside the target. It needs `jq`.
 
 | Option | Script | Event | Notes |
 | --- | --- | --- | --- |
@@ -66,7 +76,8 @@ outside branch.
 
 `tests/smoke-test.sh` applies the template to a temp repo under the session scratchpad (override with
 `SMOKE_TMPDIR`), then checks files, JSON validity, `bash -n`, hook exit codes, idempotence, merging into an
-existing `settings.json` (including refusing invalid JSON), opt-in agents, and that git history is
+existing `settings.json` (including refusing invalid JSON), opt-in agents, placeholder filling
+(`--purpose` with awkward text, the hook summary, re-run idempotence, argument errors), and that git history is
 untouched. The `lint-ruby` probe runs only when `rubocop` works from a plain bash shell.
 
 ## TODO
