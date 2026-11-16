@@ -337,11 +337,13 @@ n1="$(call_count)"
 # Covering means: include only ~DEFAULT_BRANCH / refs/heads/<default>, default branch not excluded.
 new_case rs-cover true true true false false read false
 set_rulesets "$(matching_ruleset | jq -c '.conditions.ref_name.include = ["refs/heads/main"]')"
-"${CFG}" o/r --apply >/dev/null 2>&1
+"${CFG}" o/r --apply >/dev/null 2>&1; rc=$?
+[ "${rc}" -eq 0 ] && ok "include refs/heads/main: exits 0" || bad "include refs/heads/main: exits 0"
 check "include refs/heads/main: covering and matching, no calls" no_calls
 new_case rs-cover-ex true true true false false read false
 set_rulesets "$(matching_ruleset | jq -c '.conditions.ref_name.exclude = ["refs/heads/release/*"]')"
-"${CFG}" o/r --apply >/dev/null 2>&1
+"${CFG}" o/r --apply >/dev/null 2>&1; rc=$?
+[ "${rc}" -eq 0 ] && ok "include ~DEFAULT_BRANCH, exclude release/*: exits 0" || bad "include ~DEFAULT_BRANCH, exclude release/*: exits 0"
 check "include ~DEFAULT_BRANCH, exclude release/*: still covering, no calls" no_calls
 
 # Broader or excluding rulesets are left alone; a dedicated main ruleset is created next to them.
@@ -349,9 +351,11 @@ for cond in '{"include":["~ALL"],"exclude":[]}' '{"include":["~ALL"],"exclude":[
             '{"include":["refs/heads/release/*","~DEFAULT_BRANCH"],"exclude":[]}' '{"include":["refs/heads/*"],"exclude":[]}' \
             '{"include":["~DEFAULT_BRANCH"],"exclude":["refs/heads/main"]}'; do
   new_case rs-broad true true true false false read false
-  set_rulesets "$(matching_ruleset | jq -c --argjson c "${cond}" '.conditions.ref_name = $c | .rules |= map(select(.type != "required_signatures"))')"
+  set_rulesets "$(matching_ruleset | jq -c --argjson c "${cond}" '.name = "base" | .conditions.ref_name = $c | .rules |= map(select(.type != "required_signatures"))')"
   "${CFG}" o/r --apply >"${work}/broad.out" 2>&1
   check "non-covering ${cond}: POST of a dedicated main ruleset" grep -qx 'POST repos/o/r/rulesets' "${STUB_DIR}/calls.log"
+  check "non-covering ${cond}: the existing ruleset is named base (so main is only the POSTed one)" jq -e '.name == "base"' "${STUB_DIR}/repos__o__r__rulesets__1.json"
+  check "non-covering ${cond}: the created main ruleset is verified by name" grep -q "ruleset 'main' verified" "${work}/broad.out"
   check "non-covering ${cond}: new body targets only the default branch" any_body_has '.name == "main" and .conditions.ref_name.include == ["~DEFAULT_BRANCH"]'
   check "non-covering ${cond}: no PUT to the existing ruleset" bash -c "test -s '${STUB_DIR}/calls.log' && ! grep -q '^PUT' '${STUB_DIR}/calls.log'"
   n1="$(call_count)"
@@ -441,6 +445,50 @@ set_rulesets "$(matching_ruleset)" "$(matching_ruleset | jq -c '.id = 2 | .name 
 "${CFG}" o/r --apply >"${work}/two.out" 2>&1
 check "2 covering + 1 other: SKIP printed" grep -q 'SKIP branch ruleset' "${work}/two.out"
 check "2 covering + 1 other: no calls" no_calls
+
+# VERIFY FAILED after a create: the POST happens, but the follow-up listing does not contain the new ruleset.
+cat >"${work}/gh-lost" <<WRAP
+#!/usr/bin/env bash
+"${ROOT}/tests/fixtures/gh-stub" "\$@"; rc=\$?
+if [ "\${2:-}" = "-X" ] && [ "\${3:-}" = POST ] && [ "\${4:-}" = "repos/o/r/rulesets" ]; then echo '[]' >"\${STUB_DIR}/repos__o__r__rulesets.json"; fi
+exit \${rc}
+WRAP
+chmod +x "${work}/gh-lost"
+new_case create-lost true true true false false read false
+set_rulesets
+GH="${work}/gh-lost" "${CFG}" o/r --apply >"${work}/lost.out" 2>"${work}/lost.err"; rc=$?
+check "create not listed: the POST happened" grep -qx 'POST repos/o/r/rulesets' "${STUB_DIR}/calls.log"
+check "create not listed: the POSTed body is the main ruleset" any_body_has '.name == "main" and .target == "branch"'
+check "create not listed: VERIFY FAILED names the ruleset" grep -q "VERIFY FAILED: ruleset 'main' not found after create" "${work}/lost.out"
+if [ "${rc}" -eq 1 ]; then ok "create not listed: exits 1"; else bad "create not listed: exits 1 (got ${rc})"; fi
+check "create not listed: summary on stderr" grep -q 'verification failed' "${work}/lost.err"
+# Same, when the listing read itself fails after the POST (the FAIL_AFTER=1 wrapper allows only the first listing).
+new_case create-list-fails true true true false false read false
+set_rulesets
+FAIL_AFTER=1 GH="${work}/gh-flaky" "${CFG}" o/r --apply >"${work}/lost.out" 2>"${work}/lost.err"; rc=$?
+check "create then listing fails: the POST happened" grep -qx 'POST repos/o/r/rulesets' "${STUB_DIR}/calls.log"
+check "create then listing fails: VERIFY FAILED printed" grep -q "VERIFY FAILED: ruleset 'main' not found after create" "${work}/lost.out"
+if [ "${rc}" -eq 1 ]; then ok "create then listing fails: exits 1"; else bad "create then listing fails: exits 1 (got ${rc})"; fi
+# Companion: with a healthy listing the same create verifies and exits 0.
+new_case create-found true true true false false read false
+set_rulesets
+"${CFG}" o/r --apply >"${work}/lost.out" 2>&1; rc=$?
+if [ "${rc}" -eq 0 ]; then ok "create listed (companion): exits 0"; else bad "create listed (companion): exits 0"; fi
+check "create listed (companion): verified printed" grep -q "ruleset 'main' verified" "${work}/lost.out"
+# VERIFY FAILED when the updated ruleset cannot be re-read after the PUT.
+cat >"${work}/gh-noreread" <<WRAP
+#!/usr/bin/env bash
+"${ROOT}/tests/fixtures/gh-stub" "\$@"; rc=\$?
+if [ "\${2:-}" = "-X" ] && [ "\${3:-}" = PUT ]; then command rm -f "\${STUB_DIR}/\${4//\//__}.json"; fi
+exit \${rc}
+WRAP
+chmod +x "${work}/gh-noreread"
+new_case put-noreread true true true false false read false
+set_rulesets "$(matching_ruleset | jq -c '.rules |= map(select(.type != "required_signatures"))')"
+GH="${work}/gh-noreread" "${CFG}" o/r --apply >"${work}/nr.out" 2>&1; rc=$?
+check "PUT then re-read fails: the PUT happened" grep -qx 'PUT repos/o/r/rulesets/1' "${STUB_DIR}/calls.log"
+check "PUT then re-read fails: VERIFY FAILED: cannot re-read" grep -q 'VERIFY FAILED: cannot re-read ruleset 1' "${work}/nr.out"
+if [ "${rc}" -eq 1 ]; then ok "PUT then re-read fails: exits 1"; else bad "PUT then re-read fails: exits 1 (got ${rc})"; fi
 
 echo
 [ "${fails}" -eq 0 ] && echo "All configure-repo checks passed." || { echo "${fails} check(s) failed."; exit 1; }

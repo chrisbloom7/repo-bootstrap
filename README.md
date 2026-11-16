@@ -68,7 +68,8 @@ bin/configure-repo <owner/repo> [--apply] [--tags] [--bypass-pr] [--sha-pinning]
 This is the only script here that contacts GitHub. It is a **dry run unless `--apply`**: it prints what
 it would change and sends no write. It needs `jq` and an authenticated `gh` with admin rights on the
 repo, and exits 64 on usage errors. It is idempotent: it reads the current state and changes only the
-differences, so a second run reports no changes (the header and any `SKIP ci-gate` note still print).
+differences, so a second run reports no changes (the header and any `SKIP ci-gate`, `SKIP branch ruleset`
+or `note: ruleset … enforcement is …` lines still print).
 
 What it applies:
 
@@ -85,8 +86,8 @@ Flags:
 - `--tags`: also create a `release tags` ruleset for `v*` (blocks deletion, non-fast-forward and update)
   when the repo has no tag ruleset.
 - `--bypass-pr`: turn existing bypass actors with mode `always` (except deploy keys) into `pull_request`
-  mode, so they can bypass only through a pull request. On a ruleset the script creates, its default
-  bypass actor (repository admins) gets `pull_request` mode instead of `always`.
+  mode, so they can bypass only through a pull request. On the default-branch ruleset it creates, its
+  default bypass actor (repository admins) gets `pull_request` mode instead of `always`.
 - `--sha-pinning`: set `sha_pinning_required` so workflows must pin actions to a full commit SHA. It
   sends the current `enabled` and `allowed_actions` back with it; this was verified live on
   `chrisbloom7/repo-bootstrap` (2026-11-16), where `allowed_actions` stayed `all`.
