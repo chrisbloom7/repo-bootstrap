@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Smoke test for bin/apply-template. Works in a throwaway repo; never touches this repo.
+# Smoke test for bin/bootstrap-repo. Works in a throwaway repo; never touches this repo.
 set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRATCH="${SMOKE_TMPDIR:-${TMPDIR:-/tmp}}"   # override with SMOKE_TMPDIR; the work dir is removed on exit
@@ -20,8 +20,8 @@ printf 'seed\n' >README.md
 git add README.md && git -c user.name=t -c user.email=t@example.com commit -q -m seed
 before="$(git rev-parse HEAD)"
 
-"${ROOT}/bin/apply-template" "${repo}" --hooks lint-ruby,syntax-check,block-generated,docs-drift --agents security-reviewer --owner @someone >"${work}/run1.out" 2>&1
-check "apply-template exits 0" test $? -eq 0
+"${ROOT}/bin/bootstrap-repo" "${repo}" --hooks lint-ruby,syntax-check,block-generated,docs-drift --agents security-reviewer --owner @someone >"${work}/run1.out" 2>&1
+check "bootstrap-repo exits 0" test $? -eq 0
 for f in CLAUDE.md .github/CODEOWNERS .claude/settings.json .claude/agents/security-reviewer.md \
          .claude/hooks/lint-ruby.sh .claude/hooks/syntax-check-shell-ruby.sh \
          .claude/hooks/block-generated-files.sh .claude/hooks/docs-drift.sh; do
@@ -95,29 +95,29 @@ fi
 
 # Second run without --force must skip everything and not change files.
 sum1="$(cat CLAUDE.md .claude/settings.json | shasum)"
-"${ROOT}/bin/apply-template" "${repo}" --hooks lint-ruby --owner @other >"${work}/run2.out" 2>&1
+"${ROOT}/bin/bootstrap-repo" "${repo}" --hooks lint-ruby --owner @other >"${work}/run2.out" 2>&1
 check "second run exits 0" test $? -eq 0
 check "second run skips CLAUDE.md" grep -q '^  CLAUDE.md$' <(sed -n '/^Skipped/,/^Merged/p' "${work}/run2.out")
 check "second run leaves files unchanged" test "$(cat CLAUDE.md .claude/settings.json | shasum)" = "${sum1}"
 check ".gitignore lines not duplicated" test "$(grep -c '^CLAUDE.local.md$' .gitignore)" = 1
-check "--force overwrites" bash -c "'${ROOT}/bin/apply-template' '${repo}' --owner @other --force >/dev/null && grep -q '@other' .github/CODEOWNERS"
+check "--force overwrites" bash -c "'${ROOT}/bin/bootstrap-repo' '${repo}' --owner @other --force >/dev/null && grep -q '@other' .github/CODEOWNERS"
 
 # Each hook option alone, in fresh repos; bad option rejected.
 for h in lint-ruby syntax-check block-generated docs-drift; do
   d="${work}/solo-${h}"; mkdir -p "${d}"
-  "${ROOT}/bin/apply-template" "${d}" --hooks "${h}" >/dev/null 2>&1
+  "${ROOT}/bin/bootstrap-repo" "${d}" --hooks "${h}" >/dev/null 2>&1
   check "--hooks ${h}: valid settings with 1 hook" test "$(jq '[.hooks[][].hooks[]] | length' "${d}/.claude/settings.json")" = 1
 done
-"${ROOT}/bin/apply-template" "${work}/solo-lint-ruby" --hooks nope >/dev/null 2>&1; check "unknown hook rejected" test $? -ne 0
+"${ROOT}/bin/bootstrap-repo" "${work}/solo-lint-ruby" --hooks nope >/dev/null 2>&1; check "unknown hook rejected" test $? -ne 0
 
 # Opt-in agents: none by default, installed only when asked, unknown rejected.
-d="${work}/agents-none"; mkdir -p "${d}"; "${ROOT}/bin/apply-template" "${d}" >/dev/null 2>&1
+d="${work}/agents-none"; mkdir -p "${d}"; "${ROOT}/bin/bootstrap-repo" "${d}" >/dev/null 2>&1
 check "no --agents: no agent installed" test ! -e "${d}/.claude/agents"
 check "no --hooks: no hooks registered" test "$(jq '[.hooks[]?[]?.hooks[]?] | length' "${d}/.claude/settings.json")" = 0
-d="${work}/agents-yes"; mkdir -p "${d}"; "${ROOT}/bin/apply-template" "${d}" --agents security-reviewer >/dev/null 2>&1
+d="${work}/agents-yes"; mkdir -p "${d}"; "${ROOT}/bin/bootstrap-repo" "${d}" --agents security-reviewer >/dev/null 2>&1
 check "--agents security-reviewer installs the agent" test -f "${d}/.claude/agents/security-reviewer.md"
 check "agent has project name filled" grep -q 'agents-yes' "${d}/.claude/agents/security-reviewer.md"
-"${ROOT}/bin/apply-template" "${work}/agents-none" --agents nope >/dev/null 2>&1; check "unknown agent rejected" test $? -ne 0
+"${ROOT}/bin/bootstrap-repo" "${work}/agents-none" --agents nope >/dev/null 2>&1; check "unknown agent rejected" test $? -ne 0
 check "unknown agent writes nothing" test ! -e "${work}/agents-none/.claude/agents"
 
 # {{HOOK_SUMMARY}}: reported in the run output once filled, and left in place (and reported) without --hooks.
@@ -125,9 +125,9 @@ check "run output no longer lists HOOK_SUMMARY" test -z "$(grep 'HOOK_SUMMARY' "
 check "run output flags unfilled placeholders prominently" grep -q '^UNFILLED PLACEHOLDERS' "${work}/run1.out"
 check "run output lists file:line: placeholder" grep -q '^  CLAUDE.md:[0-9]*: {{SETUP_COMMAND}}$' "${work}/run1.out"
 check "run output ends with an action line" test "$(tail -n 1 "${work}/run1.out" | cut -c1-14)" = "ACTION NEEDED:"
-d="${work}/summary-one"; mkdir -p "${d}"; "${ROOT}/bin/apply-template" "${d}" --hooks docs-drift,docs-drift >"${work}/summary-one.out" 2>&1
+d="${work}/summary-one"; mkdir -p "${d}"; "${ROOT}/bin/bootstrap-repo" "${d}" --hooks docs-drift,docs-drift >"${work}/summary-one.out" 2>&1
 check "HOOK_SUMMARY lists a repeated hook once" test "$(grep -c '^- `docs-drift`' "${d}/CLAUDE.md")" = 1
-d="${work}/summary-none"; mkdir -p "${d}"; "${ROOT}/bin/apply-template" "${d}" >"${work}/summary-none.out" 2>&1
+d="${work}/summary-none"; mkdir -p "${d}"; "${ROOT}/bin/bootstrap-repo" "${d}" >"${work}/summary-none.out" 2>&1
 check "no --hooks: HOOK_SUMMARY left in place" grep -q '{{HOOK_SUMMARY}}' "${d}/CLAUDE.md"
 check "no --hooks: HOOK_SUMMARY reported" grep -q '^  CLAUDE.md:[0-9]*: {{HOOK_SUMMARY}}$' "${work}/summary-none.out"
 check "no --hooks: PURPOSE and CONTRIBUTING_DOC reported" test "$(grep -c -e ': {{PURPOSE}}$' -e ': {{CONTRIBUTING_DOC}}$' "${work}/summary-none.out")" = 2
@@ -136,29 +136,29 @@ check "no --hooks: PURPOSE and CONTRIBUTING_DOC reported" test "$(grep -c -e ': 
 d="${work}/purpose"; mkdir -p "${d}"
 awkward='a/b & c \1 \n "q" $x `y` ~ | #1
 second line {{HOOK_SUMMARY}}'
-"${ROOT}/bin/apply-template" "${d}" --purpose "${awkward}." --contributing-doc 'https://example.com/a&b/c.md?x=1\2' >"${work}/purpose.out" 2>&1
+"${ROOT}/bin/bootstrap-repo" "${d}" --purpose "${awkward}." --contributing-doc 'https://example.com/a&b/c.md?x=1\2' >"${work}/purpose.out" 2>&1
 check "--purpose run exits 0" test $? -eq 0
 check "--purpose: awkward text inserted verbatim (trailing period not doubled)" grep -qxF 'purpose: a/b & c \1 \n "q" $x `y` ~ | #1' "${d}/CLAUDE.md"
 check "--purpose: second line kept, nothing re-expanded" grep -qxF 'second line {{HOOK_SUMMARY}}. Read `https://example.com/a&b/c.md?x=1\2` before opening a PR.' "${d}/CLAUDE.md"
 check "--purpose / --contributing-doc no longer reported" test -z "$(grep -e ': {{PURPOSE}}' -e ': {{CONTRIBUTING_DOC}}' "${work}/purpose.out")"
 sum_p="$(shasum <"${d}/CLAUDE.md")"
-"${ROOT}/bin/apply-template" "${d}" --purpose "other" --contributing-doc "CONTRIBUTING.md" >"${work}/purpose2.out" 2>&1
+"${ROOT}/bin/bootstrap-repo" "${d}" --purpose "other" --contributing-doc "CONTRIBUTING.md" >"${work}/purpose2.out" 2>&1
 check "re-run with --purpose exits 0" test $? -eq 0
 check "re-run does not clobber filled values" test "$(shasum <"${d}/CLAUDE.md")" = "${sum_p}"
 check "re-run explains the flags were not applied" grep -q '^Note: CLAUDE.md already existed' "${work}/purpose2.out"
-"${ROOT}/bin/apply-template" "${d}" --hooks lint-ruby >/dev/null 2>&1
+"${ROOT}/bin/bootstrap-repo" "${d}" --hooks lint-ruby >/dev/null 2>&1
 check "re-run with --hooks does not duplicate the summary" test "$(grep -c 'lint-ruby' "${d}/CLAUDE.md")" = 0
-"${ROOT}/bin/apply-template" "${d}" --hooks lint-ruby,docs-drift --purpose 'new purpose' --force >/dev/null 2>&1
+"${ROOT}/bin/bootstrap-repo" "${d}" --hooks lint-ruby,docs-drift --purpose 'new purpose' --force >/dev/null 2>&1
 check "--force refills from this run's flags" grep -q '^purpose: new purpose\. Read `{{CONTRIBUTING_DOC}}`' "${d}/CLAUDE.md"
 check "--force refills HOOK_SUMMARY" test "$(grep -c '^- `' "${d}/CLAUDE.md")" = 2
 
 # Argument handling is unchanged: unknown flags and missing values are rejected (exit 64) and write nothing.
 d="${work}/args"; mkdir -p "${d}"
 for bad in "--nope" "--purpose" "--contributing-doc" "--hooks"; do
-  "${ROOT}/bin/apply-template" "${d}" ${bad} >"${work}/args.out" 2>&1; rc=$?
+  "${ROOT}/bin/bootstrap-repo" "${d}" ${bad} >"${work}/args.out" 2>&1; rc=$?
   check "argument error exits 64: ${bad}" test "${rc}" -eq 64
 done
-"${ROOT}/bin/apply-template" "${d}" --nope >"${work}/args.out" 2>&1
+"${ROOT}/bin/bootstrap-repo" "${d}" --nope >"${work}/args.out" 2>&1
 check "unknown option message unchanged" grep -q '^unknown option: --nope$' "${work}/args.out"
 check "usage mentions the new options" grep -q -e '--purpose' -e '--contributing-doc' "${work}/args.out"
 check "argument errors write nothing" test -z "$(ls -A "${d}")"
@@ -173,7 +173,7 @@ cat >"${m}/.claude/settings.json" <<'JSON'
   "hooks": {"PostToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "echo mine"}]}]}
 }
 JSON
-"${ROOT}/bin/apply-template" "${m}" --hooks syntax-check,docs-drift >"${work}/merge1.out" 2>&1
+"${ROOT}/bin/bootstrap-repo" "${m}" --hooks syntax-check,docs-drift >"${work}/merge1.out" 2>&1
 check "merge run exits 0" test $? -eq 0
 S="${m}/.claude/settings.json"
 check "merge: still valid JSON" jq empty "${S}"
@@ -183,7 +183,7 @@ check "merge: existing hook first, ours appended" jq -e '.hooks.PostToolUse[0].h
 check "merge: Stop hook added once" jq -e '(.hooks.Stop | length) == 1' "${S}"
 check "merge output lists merged hooks" grep -q 'hook syntax-check' <(sed -n '/^Merged/,/^Already/p' "${work}/merge1.out")
 cp "${S}" "${work}/merge.before"
-"${ROOT}/bin/apply-template" "${m}" --hooks syntax-check,docs-drift >"${work}/merge2.out" 2>&1
+"${ROOT}/bin/bootstrap-repo" "${m}" --hooks syntax-check,docs-drift >"${work}/merge2.out" 2>&1
 check "second merge run exits 0" test $? -eq 0
 check "second merge run is a no-op (bytes identical)" cmp -s "${S}" "${work}/merge.before"
 check "second run reports hooks already present" grep -q 'hook docs-drift' <(sed -n '/^Already/,/^Agents/p' "${work}/merge2.out")
@@ -192,7 +192,7 @@ check "no stray temp files in .claude" test -z "$(find "${m}/.claude" -mindepth 
 # Invalid existing JSON is refused and left untouched.
 b="${work}/badjson"; mkdir -p "${b}/.claude"; printf '{ "model": oops,\n' >"${b}/.claude/settings.json"
 cp "${b}/.claude/settings.json" "${work}/bad.before"
-"${ROOT}/bin/apply-template" "${b}" --hooks lint-ruby >"${work}/bad.out" 2>&1; rc=$?
+"${ROOT}/bin/bootstrap-repo" "${b}" --hooks lint-ruby >"${work}/bad.out" 2>&1; rc=$?
 check "invalid JSON: refused (nonzero exit)" test "${rc}" -ne 0
 check "invalid JSON: file unchanged" cmp -s "${b}/.claude/settings.json" "${work}/bad.before"
 check "invalid JSON: clear message" grep -q 'not valid JSON' "${work}/bad.out"
