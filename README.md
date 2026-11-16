@@ -1,14 +1,14 @@
-# ai-project-template
+# repo-bootstrap
 
-A local draft of the repo-level Claude Code setup rolled out to the pilot repos: a `CLAUDE.md`
-skeleton, a CODEOWNERS file for the files that steer Claude Code, an empty-ish `.claude/settings.json`,
-a few portable hooks, and an opt-in security-reviewer subagent. `bin/apply-template` copies the pieces into a
-target repo and fills in what it can.
+A bootstrap for new and existing repos. It covers the repo-level Claude Code setup rolled out to the pilot
+repos: a `CLAUDE.md` skeleton, a CODEOWNERS file for the files that steer Claude Code, an empty-ish
+`.claude/settings.json`, a few portable hooks, and an opt-in security-reviewer subagent.
+`bin/bootstrap-repo` copies the pieces into a target repo and fills in what it can.
 
 ## Apply it
 
 ```bash
-bin/apply-template <target-repo> [--hooks lint-ruby,syntax-check,block-generated,docs-drift] \
+bin/bootstrap-repo <target-repo> [--hooks lint-ruby,syntax-check,block-generated,docs-drift] \
   [--agents security-reviewer] [--owner @name] [--purpose "<text>"] \
   [--contributing-doc <path-or-url>] [--force]
 ```
@@ -80,10 +80,10 @@ existing `settings.json` (including refusing invalid JSON), opt-in agents, place
 (`--purpose` with awkward text, the hook summary, re-run idempotence, argument errors), and that git history is
 untouched. The `lint-ruby` probe runs only when `rubocop` works from a plain bash shell.
 
-## TODO
+## Releases
 
-- Release skill: reference the shared `release` skill from the ai-tools plugin once it exists (being
-  built separately); until then see release-towit in to-wit.
+To cut a versioned release of a project, use the `chrisbloom7-development:release` skill from the
+`ai-tools` plugin. It is not part of this template.
 
 ## Out of scope (follow-ups)
 
