@@ -10,7 +10,7 @@ repos: a `CLAUDE.md` skeleton, a CODEOWNERS file for the files that steer Claude
 ```bash
 bin/bootstrap-repo <target-repo> [--hooks lint-ruby,syntax-check,block-generated,docs-drift] \
   [--agents security-reviewer] [--owner @name] [--purpose "<text>"] \
-  [--contributing-doc <path-or-url>] [--force]
+  [--contributing-doc <path-or-url>] [--ci [--test-command "<cmd>"]] [--force]
 ```
 
 - Copies `template/` and the selected `hooks/` into the target. No agent is installed unless asked:
@@ -30,7 +30,12 @@ bin/bootstrap-repo <target-repo> [--hooks lint-ruby,syntax-check,block-generated
   hook is appended to its event only if the same command is not already registered. Nothing existing
   is removed or reordered, the write is atomic (temp file, `jq empty`, then `mv`), and a second run
   changes nothing. If the file is not valid JSON the script refuses and changes nothing.
-- Appends `/.claude/settings.local.json` and `CLAUDE.local.md` to `.gitignore` only if missing.
+- Opt-in `--ci` installs a CI skeleton: `.github/workflows/ci.yml` (runs on pull requests and pushes to
+  `main`, read-only permissions, SHA-pinned actions, a `test` job and an aggregate `ci-gate` job to
+  require in branch protection) and `.github/dependabot.yml` (weekly, grouped `github-actions`
+  updates). `--test-command "<cmd>"` fills `{{TEST_COMMAND}}` in `ci.yml` (one line, inserted literally)
+  and needs `--ci`; without it the placeholder stays and is listed as unfilled.
+- Appends `/.claude/settings.local.json`, `CLAUDE.local.md` and `/.remember/` to `.gitignore` only if missing.
 - Skips other existing files unless `--force`.
 - Prints what it created, skipped and merged (versus already present). It ends with an
   `UNFILLED PLACEHOLDERS (n)` list of `file:line: {{NAME}}` entries and an `ACTION NEEDED` line with
