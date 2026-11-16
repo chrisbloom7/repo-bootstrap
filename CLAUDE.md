@@ -24,10 +24,13 @@ needs `jq`; the lint-ruby probe is skipped when `rubocop` is missing.
 
 ## Gotchas
 
-- The `{{PLACEHOLDER}}`s in `template/`, `hooks/` and `agents/` are intentional; they are filled in the
-  target repo. Hooks stay inert until filled.
-- `bootstrap-repo` fills `PROJECT_NAME`, `OWNER`, `PURPOSE`, `CONTRIBUTING_DOC`, `HOOK_SUMMARY` and `TEST_COMMAND` (`--ci` only); keep
-  that, its hook and agent lists and the README in sync when adding or renaming a hook, agent or
+- The `{{PLACEHOLDER}}`s in `template/`, `agents/security-reviewer.md` and two hooks are intentional;
+  the owner fills them in the target repo. `block-generated-files.sh` and `docs-drift.sh` are inert
+  until filled (`lint-ruby.sh` and `syntax-check-shell-ruby.sh` have none).
+- `bootstrap-repo` fills `PROJECT_NAME`, `OWNER`, `PURPOSE`, `CONTRIBUTING_DOC`, `HOOK_SUMMARY` (only with
+  `--hooks`) and `TEST_COMMAND` (`--ci` only) in `template/`, and `PROJECT_NAME` in
+  `agents/security-reviewer.md`; the rest (for example `SECURITY_DOC`) are listed as unfilled after a
+  run. Keep that, its hook and agent lists and the README in sync when adding or renaming a hook, agent or
   placeholder (and extend the smoke test). `HOOK_SUMMARY` reads line 2 of each hook script
   (`# <Event> hook: <one-line description>.`), so keep that line complete on one line.
 - Personal or user-scope rules do not belong here; see the README's "What belongs at user scope instead".
