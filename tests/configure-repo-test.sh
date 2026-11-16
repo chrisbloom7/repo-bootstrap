@@ -168,7 +168,7 @@ check "create body: name main, target branch, active, default branch" any_body_h
 check "create body: merge only, code owner review, 0 approvals" any_body_has '(.rules[] | select(.type == "pull_request") | .parameters) as $p | $p.allowed_merge_methods == ["merge"] and $p.require_code_owner_review == true and $p.required_approving_review_count == 0'
 check "create body: ci-gate check with integration 15368, strict off" any_body_has '(.rules[] | select(.type == "required_status_checks") | .parameters) as $p | $p.required_status_checks == [{context:"ci-gate", integration_id:15368}] and $p.strict_required_status_checks_policy == false and $p.do_not_enforce_on_create == true'
 check "create body: bypass actor 5 always" any_body_has '.bypass_actors == [{actor_id:5, actor_type:"RepositoryRole", bypass_mode:"always"}]'
-check "create: verified" grep -q "verified" "${work}/rs.out"
+check "create: verified" grep -Eq 'ruleset .*verified$' "${work}/rs.out"
 n1="$(call_count)"
 "${CFG}" o/r --apply >/dev/null 2>&1
 [ "$(call_count)" = "${n1}" ] && ok "create: second --apply makes no calls" || bad "create: second --apply makes no calls"
@@ -214,7 +214,7 @@ check "existing ruleset: PUT keeps bypass actors unchanged" any_body_has '.bypas
 check "existing ruleset: PUT payload has exactly the documented keys" any_body_has 'keys == ["bypass_actors","conditions","enforcement","name","rules","target"]'
 check "existing ruleset: ci-gate red adds no status check" no_body_mentions 'required_status_checks'
 check "existing ruleset: backup holds the original" bash -c "test \"\$(jq -cS . '${work}/cache/repo-bootstrap/o__r/ruleset-1-before.json')\" = \"\$(jq -cS . <<<'${orig}')\""
-check "existing ruleset: verified" grep -q 'verified' "${work}/rs.out"
+check "existing ruleset: verified" grep -Eq 'ruleset .*verified$' "${work}/rs.out"
 n1="$(call_count)"
 "${CFG}" o/r --apply >/dev/null 2>&1
 [ "$(call_count)" = "${n1}" ] && ok "existing ruleset: second --apply makes no calls" || bad "existing ruleset: second --apply makes no calls"
@@ -262,7 +262,7 @@ new_case tag-create true true true false false read false
 check "--tags: POST repos/o/r/rulesets" grep -qx 'POST repos/o/r/rulesets' "${STUB_DIR}/calls.log"
 check "--tags: body is the release tags ruleset" any_body_has '.name == "release tags" and .target == "tag" and .enforcement == "active" and .conditions.ref_name.include == ["refs/tags/v*"] and ([.rules[].type] | sort) == ["deletion","non_fast_forward","update"]'
 check "--tags: bypass actor 5 always" any_body_has '.target == "tag" and .bypass_actors == [{actor_id:5, actor_type:"RepositoryRole", bypass_mode:"always"}]'
-check "--tags: verified" grep -q "verified" "${work}/tag.out"
+check "--tags: verified" grep -Eq 'ruleset .*verified$' "${work}/tag.out"
 n1="$(call_count)"
 "${CFG}" o/r --apply --tags >/dev/null 2>&1
 [ "$(call_count)" = "${n1}" ] && ok "--tags: second --apply makes no calls" || bad "--tags: second --apply makes no calls"
@@ -282,6 +282,87 @@ new_case tag-off true true true false false read false
 check "tag fixture: no tag ruleset present" jq -e 'all(.[]; .target != "tag")' "${STUB_DIR}/repos__o__r__rulesets.json"
 "${CFG}" o/r --apply >/dev/null 2>&1
 check "no --tags: no calls" no_calls
+
+# --- Review fixes: failed reads, malformed rulesets, covering rulesets, bypass actors ----------------
+# A gh wrapper whose rulesets listing starts failing after FAIL_AFTER reads.
+cat >"${work}/gh-flaky" <<WRAP
+#!/usr/bin/env bash
+if [ "\${1:-}" = api ] && [ "\${2:-}" = "repos/o/r/rulesets" ]; then
+  n=\$(( \$(cat "\${STUB_DIR}/lists" 2>/dev/null || echo 0) + 1 )); echo "\${n}" >"\${STUB_DIR}/lists"
+  if [ "\${n}" -gt "\${FAIL_AFTER}" ]; then echo "gh: HTTP 502" >&2; exit 1; fi
+fi
+exec "${ROOT}/tests/fixtures/gh-stub" "\$@"
+WRAP
+chmod +x "${work}/gh-flaky"
+
+new_case list-fail true true true false false read false
+rm -f "${STUB_DIR}/repos__o__r__rulesets.json"
+"${CFG}" o/r --apply --tags >"${work}/lf.out" 2>&1; rc=$?
+[ "${rc}" -ne 0 ] && ok "failed branch listing: exits non-zero" || bad "failed branch listing: exits non-zero"
+check "failed branch listing: error printed" grep -q 'cannot read repos/o/r/rulesets' "${work}/lf.out"
+check "failed branch listing: zero POST/PUT calls" no_calls
+
+new_case list-fail-tag true true true false false read false
+FAIL_AFTER=1 GH="${work}/gh-flaky" "${CFG}" o/r --apply --tags >"${work}/lf.out" 2>&1; rc=$?
+[ "${rc}" -ne 0 ] && ok "failed tag listing: exits non-zero" || bad "failed tag listing: exits non-zero"
+check "failed tag listing: the listing was read twice" test "$(cat "${STUB_DIR}/lists")" = 2
+check "failed tag listing: zero POST/PUT calls" no_calls
+new_case list-ok-tag true true true false false read false
+FAIL_AFTER=99 GH="${work}/gh-flaky" "${CFG}" o/r --apply --tags >/dev/null 2>&1
+check "tag listing healthy (companion): the tag POST happens" grep -qx 'POST repos/o/r/rulesets' "${STUB_DIR}/calls.log"
+
+for variant in "no-bypass-actors:del(.bypass_actors)" "null-rules:.rules = null"; do
+  for flag in "" "--bypass-pr"; do
+    new_case "mal-${variant%%:*}" true true true false false read false
+    set_rulesets "$(matching_ruleset | jq -c "${variant#*:}")"
+    jq -e . "${STUB_DIR}/repos__o__r__rulesets__1.json" >/dev/null && ok "${variant%%:*}: fixture exists"
+    # shellcheck disable=SC2086
+    "${CFG}" o/r --apply ${flag} >"${work}/mal.out" 2>&1; rc=$?
+    [ "${rc}" -ne 0 ] && ok "${variant%%:*} ${flag}: exits non-zero" || bad "${variant%%:*} ${flag}: exits non-zero"
+    check "${variant%%:*} ${flag}: no PUT or POST (so no empty or null body)" no_calls
+  done
+done
+
+# A lone branch ruleset that covers only release branches is neither counted nor modified.
+new_case rs-release true true true false false read false
+set_rulesets "$(matching_ruleset | jq -c '.id = 5 | .name = "release" | .conditions.ref_name.include = ["refs/heads/release/*"] | .rules |= map(select(.type != "required_signatures"))')"
+"${CFG}" o/r --apply >"${work}/rel.out" 2>&1
+check "release-only ruleset: a new ruleset is POSTed" grep -qx 'POST repos/o/r/rulesets' "${STUB_DIR}/calls.log"
+check "release-only ruleset: the new body covers the default branch" any_body_has '.name == "main" and .conditions.ref_name.include == ["~DEFAULT_BRANCH"]'
+check "release-only ruleset: no PUT to the release ruleset" bash -c "test -s '${STUB_DIR}/calls.log' && ! grep -q '^PUT' '${STUB_DIR}/calls.log'"
+n1="$(call_count)"
+"${CFG}" o/r --apply >/dev/null 2>&1
+[ "$(call_count)" = "${n1}" ] && ok "release-only ruleset: second --apply makes no calls" || bad "release-only ruleset: second --apply makes no calls"
+
+# Covering by explicit branch name and by ~ALL counts as the default-branch ruleset.
+for inc in '["refs/heads/main"]' '["~ALL"]'; do
+  new_case rs-cover true true true false false read false
+  set_rulesets "$(matching_ruleset | jq -c --argjson i "${inc}" '.conditions.ref_name.include = $i')"
+  "${CFG}" o/r --apply >/dev/null 2>&1
+  check "covering include ${inc}: matching, no calls" no_calls
+done
+
+# Disabled covering ruleset: note logged, enforcement left alone.
+new_case rs-disabled true true true false false read false
+set_rulesets "$(matching_ruleset | jq -c '.enforcement = "disabled" | .rules |= map(select(.type != "required_signatures"))')"
+"${CFG}" o/r --apply >"${work}/dis.out" 2>&1
+check "disabled ruleset: PUT made" grep -qx 'PUT repos/o/r/rulesets/1' "${STUB_DIR}/calls.log"
+check "disabled ruleset: PUT body keeps enforcement disabled" any_body_has '.enforcement == "disabled" and any(.rules[]; .type == "required_signatures")'
+check "disabled ruleset: note logged" grep -q 'enforcement is disabled' "${work}/dis.out"
+
+# --bypass-pr changes only "always" actors that are not deploy keys.
+new_case rs-actors true true true false false read false
+set_rulesets "$(matching_ruleset | jq -c '.bypass_actors = [{actor_id:5, actor_type:"RepositoryRole", bypass_mode:"always"},{actor_id:9, actor_type:"DeployKey", bypass_mode:"always"},{actor_id:7, actor_type:"Team", bypass_mode:"exempt"}]')"
+"${CFG}" o/r --apply --bypass-pr >/dev/null 2>&1
+check "--bypass-pr actors: PUT made" grep -qx 'PUT repos/o/r/rulesets/1' "${STUB_DIR}/calls.log"
+check "--bypass-pr actors: only the always non-deploy-key actor changed" any_body_has '.bypass_actors == [{actor_id:5, actor_type:"RepositoryRole", bypass_mode:"pull_request"},{actor_id:9, actor_type:"DeployKey", bypass_mode:"always"},{actor_id:7, actor_type:"Team", bypass_mode:"exempt"}]'
+
+# Two covering rulesets plus one non-covering: skip.
+new_case rs-two-plus true true true false false read false
+set_rulesets "$(matching_ruleset)" "$(matching_ruleset | jq -c '.id = 2 | .name = "second" | .conditions.ref_name.include = ["refs/heads/main"] | .rules |= map(select(.type != "required_signatures"))')" "$(matching_ruleset | jq -c '.id = 3 | .name = "release" | .conditions.ref_name.include = ["refs/heads/release/*"]')"
+"${CFG}" o/r --apply >"${work}/two.out" 2>&1
+check "2 covering + 1 other: SKIP printed" grep -q 'SKIP branch ruleset' "${work}/two.out"
+check "2 covering + 1 other: no calls" no_calls
 
 echo
 [ "${fails}" -eq 0 ] && echo "All configure-repo checks passed." || { echo "${fails} check(s) failed."; exit 1; }

@@ -118,8 +118,9 @@ ci_gate_green() {
 # list_rulesets: repository-owned rulesets (inherited organization rulesets cannot be edited here).
 list_rulesets() {
   local path="repos/${OWNER}/${REPO}/rulesets" out
-  out="$(gh_get "${path}")" || { echo "configure-repo: cannot read ${path}" >&2; exit 1; }
-  jq -c '[.[] | select((.source_type // "Repository") == "Repository")]' <<<"${out}"
+  out="$(gh_get "${path}")" || { echo "configure-repo: cannot read ${path}" >&2; return 1; }
+  jq -c '[.[] | select((.source_type // "Repository") == "Repository")]' <<<"${out}" \
+    || { echo "configure-repo: cannot parse ${path}" >&2; return 1; }
 }
 
 # backup_ruleset <id> <json>: save a ruleset before its first mutation (--apply only).
@@ -159,12 +160,18 @@ verify_created() {
 
 # Branch ruleset on the default branch. None: create. One: merge the baseline in place. Two or more: skip.
 ensure_branch_ruleset() {
-  local default green=0 ids count id before after
+  local default green=0 listing bid detail count=0 id before after
   default="$(jq -r '.default_branch // "main"' <<<"${REPO_JSON}")"
-  ids="$(list_rulesets | jq -r '.[] | select(.target == "branch") | .id')"
-  count="$(printf '%s' "${ids}" | grep -c .)"
+  listing="$(list_rulesets)" || exit 1
+  # Only branch rulesets that cover the default branch count; others are neither counted nor modified.
+  for bid in $(jq -r '.[] | select(.target == "branch") | .id' <<<"${listing}"); do
+    detail="$(gh_get "repos/${OWNER}/${REPO}/rulesets/${bid}")" || { echo "configure-repo: cannot read ruleset ${bid}" >&2; exit 1; }
+    if jq -e --arg d "refs/heads/${default}" '(.conditions.ref_name.include // []) | any(. == "~DEFAULT_BRANCH" or . == "~ALL" or . == $d)' <<<"${detail}" >/dev/null; then
+      count=$((count + 1)); id="${bid}"; before="${detail}"
+    fi
+  done
   if [ "${count}" -ge 2 ]; then
-    log "SKIP branch ruleset: expected at most 1 branch ruleset, found ${count}; change nothing"
+    log "SKIP branch ruleset: ${count} rulesets cover the default branch; change nothing"
     return 0
   fi
   ci_gate_green "${default}" && green=1
@@ -181,8 +188,11 @@ ensure_branch_ruleset() {
     verify_created branch main
     return 0
   fi
-  id="${ids}"
-  before="$(gh_get "repos/${OWNER}/${REPO}/rulesets/${id}")" || { echo "configure-repo: cannot read ruleset ${id}" >&2; exit 1; }
+  if ! jq -e '(.bypass_actors | type == "array") and (.rules | type == "array")' <<<"${before}" >/dev/null; then
+    echo "configure-repo: ruleset ${id} has no readable bypass_actors or rules (token may lack admin rights); refusing to update" >&2
+    exit 1
+  fi
+  [ "$(jq -r .enforcement <<<"${before}")" = active ] || log "note: ruleset ${id} enforcement is $(jq -r .enforcement <<<"${before}"), not active; leaving it unchanged"
   after="$(jq -c --argjson pr "${PR_PARAMS}" --argjson gate "${CI_GATE}" --argjson green "${green}" --argjson bypass_pr "${BYPASS_PR}" '
     def need($t; $rule): if any(.[]; .type == $t) then . else . + [$rule] end;
     {name, target, enforcement, conditions, bypass_actors, rules}
@@ -197,7 +207,8 @@ ensure_branch_ruleset() {
                | map(if .type == "required_status_checks" and (any(.parameters.required_status_checks[]?; .context == "ci-gate") | not)
                      then .parameters.required_status_checks += [$gate] else . end)
           end)
-    | if $bypass_pr == 1 then .bypass_actors |= map(.bypass_mode = "pull_request") else . end' <<<"${before}")"
+    | if $bypass_pr == 1 then .bypass_actors |= map(if .bypass_mode == "always" and .actor_type != "DeployKey" then .bypass_mode = "pull_request" else . end) else . end' <<<"${before}")" \
+    || { echo "configure-repo: cannot merge ruleset ${id}" >&2; exit 1; }
   if [ "${green}" -eq 0 ] && ! jq -e 'any(.rules[]; .type == "required_status_checks" and any(.parameters.required_status_checks[]?; .context == "ci-gate"))' <<<"${before}" >/dev/null; then
     log "SKIP ci-gate: no green ci-gate check run on ${default} yet (requiring it would block every PR)"
   fi
@@ -214,7 +225,9 @@ ensure_branch_ruleset() {
 ensure_tag_ruleset() {
   [ "${TAGS}" -eq 1 ] || return 0
   local body
-  list_rulesets | jq -e 'any(.[]; .target == "tag")' >/dev/null && return 0
+  local listing
+  listing="$(list_rulesets)" || exit 1
+  jq -e 'any(.[]; .target == "tag")' <<<"${listing}" >/dev/null && return 0
   body="$(jq -n '
     {name: "release tags", target: "tag", enforcement: "active",
      conditions: {ref_name: {include: ["refs/tags/v*"], exclude: []}},
