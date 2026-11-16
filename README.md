@@ -1,6 +1,8 @@
-# ai-project-template
+# repo-bootstrap
 
-A local draft of the repo-level Claude Code setup rolled out to the pilot repos: a `CLAUDE.md`
+A bootstrap for new and existing repos. Today it covers the repo-level Claude Code setup rolled out to the
+pilot repos; repo hygiene (CI skeleton, Dependabot, repo and ruleset settings) is planned to live here
+too, which is why the name is not Claude-specific. The Claude Code setup is: a `CLAUDE.md`
 skeleton, a CODEOWNERS file for the files that steer Claude Code, an empty-ish `.claude/settings.json`,
 a few portable hooks, and an opt-in security-reviewer subagent. `bin/apply-template` copies the pieces into a
 target repo and fills in what it can.

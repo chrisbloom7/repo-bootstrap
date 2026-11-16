@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-ai-project-template: a Claude Code project template. `bin/apply-template` copies `template/` (CLAUDE.md,
+repo-bootstrap: a bootstrap for new and existing repos, currently the Claude Code setup. `bin/apply-template` copies `template/` (CLAUDE.md,
 CODEOWNERS, settings baseline, `.gitignore` lines), plus the opt-in `hooks/` and `agents/`, into a target
 repo and merges the settings. Bash and `jq` only; it never commits or pushes.
 
