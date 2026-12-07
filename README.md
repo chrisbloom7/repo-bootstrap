@@ -162,6 +162,6 @@ To cut a versioned release of a project, use the `chrisbloom7-development:releas
 
 ## Out of scope (follow-ups)
 
-- A Rails and `wt` (Worktrunk) variant, including `.config/wt.toml` hooks and the studio-app rubocop
+- A Rails and `wt` (Worktrunk) variant, including `.config/wt.toml` hooks and the Rails rubocop
   hook.
 - Plugin-based skills (shared skills delivered through a plugin instead of copied files).
