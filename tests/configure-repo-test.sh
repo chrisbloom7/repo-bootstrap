@@ -603,19 +603,19 @@ new_case skip-tag-c true true true false false read false
 "${CFG}" o/r --apply --tags >/dev/null 2>&1
 check "--tags without skip (companion): the tag POST happens" any_body_has '.target == "tag"'
 
-# studio-app shape: its one branch ruleset covers main and develop; delete_branch_on_merge stays off.
-new_case skip-studio true false true true false read false
+# one-ruleset shape: its one branch ruleset covers main and develop; delete_branch_on_merge stays off.
+new_case skip-one-ruleset true false true true false read false
 set_rulesets "$(matching_ruleset | jq -c '.conditions.ref_name.include = ["refs/heads/main","refs/heads/develop"]')"
 GH="${work}/gh-reads" "${CFG}" o/r --apply --skip delete-branch,branch-ruleset >"${work}/sk.out" 2>&1; rc=$?
-if [ "${rc}" -eq 0 ]; then ok "studio-app shape exits 0"; else bad "studio-app shape exits 0 (got ${rc})"; fi
-check "studio-app shape: only the merge-settings PATCH was made" test "$(calls)" = 'PATCH repos/o/r'
-check "studio-app shape: PATCH has no delete_branch_on_merge" any_body_has 'has("allow_squash_merge") and (has("delete_branch_on_merge") | not)'
-check "studio-app shape: reads are the repo and workflow permissions only" test "$(sort "${STUB_DIR}/reads.log" | tr '\n' ' ')" = 'repos/o/r repos/o/r/actions/permissions/workflow '
-check "studio-app shape: both skipped lines printed" bash -c "grep -qx '   - skipped: delete-branch' '${work}/sk.out' && grep -qx '   - skipped: branch-ruleset' '${work}/sk.out'"
-new_case skip-studio-c true false true true false read false
+if [ "${rc}" -eq 0 ]; then ok "one-ruleset shape exits 0"; else bad "one-ruleset shape exits 0 (got ${rc})"; fi
+check "one-ruleset shape: only the merge-settings PATCH was made" test "$(calls)" = 'PATCH repos/o/r'
+check "one-ruleset shape: PATCH has no delete_branch_on_merge" any_body_has 'has("allow_squash_merge") and (has("delete_branch_on_merge") | not)'
+check "one-ruleset shape: reads are the repo and workflow permissions only" test "$(sort "${STUB_DIR}/reads.log" | tr '\n' ' ')" = 'repos/o/r repos/o/r/actions/permissions/workflow '
+check "one-ruleset shape: both skipped lines printed" bash -c "grep -qx '   - skipped: delete-branch' '${work}/sk.out' && grep -qx '   - skipped: branch-ruleset' '${work}/sk.out'"
+new_case skip-one-ruleset-c true false true true false read false
 set_rulesets "$(matching_ruleset | jq -c '.conditions.ref_name.include = ["refs/heads/main","refs/heads/develop"]')"
 "${CFG}" o/r --apply >/dev/null 2>&1
-check "studio-app shape without --skip (companion): delete_branch_on_merge and a ruleset POST happen" bash -c "grep -qx 'POST repos/o/r/rulesets' '${STUB_DIR}/calls.log' && jq -e '.delete_branch_on_merge == true' '${STUB_DIR}'/body-1.json"
+check "one-ruleset shape without --skip (companion): delete_branch_on_merge and a ruleset POST happen" bash -c "grep -qx 'POST repos/o/r/rulesets' '${STUB_DIR}/calls.log' && jq -e '.delete_branch_on_merge == true' '${STUB_DIR}'/body-1.json"
 
 # Dry run with --skip.
 new_case skip-dry false false true true true write true
