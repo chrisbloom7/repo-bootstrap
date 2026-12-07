@@ -1,11 +1,28 @@
 # repo-bootstrap
 
-A bootstrap for new and existing repos. It covers the repo-level Claude Code setup rolled out to the pilot
-repos: a `CLAUDE.md` skeleton, a CODEOWNERS file for the files that steer Claude Code, an empty-ish
-`.claude/settings.json`, a few portable hooks, and an opt-in security-reviewer subagent.
-`bin/bootstrap-repo` copies the pieces into a target repo and fills in what it can (local files only; it
-never contacts the network). `bin/configure-repo` separately applies a GitHub repo-settings baseline
-through the `gh` CLI.
+Scripts and templates that set up a repository to work well with [Claude Code](https://claude.com/claude-code)
+and apply a consistent set of GitHub repository settings. They work on new and existing repos.
+
+`bin/bootstrap-repo` copies these into a target repo:
+
+- a `CLAUDE.md` skeleton for project instructions,
+- a CODEOWNERS file that routes review of the files that steer Claude Code (`CLAUDE.md`, `.claude/`, hooks)
+  to a named owner,
+- a baseline `.claude/settings.json`,
+- optional hooks (for example a Ruby linter and a shell/Ruby syntax check), and
+- an optional security-reviewer subagent.
+
+It fills in what it can from local information. It never commits, pushes or contacts the network.
+
+`bin/configure-repo` separately applies a baseline of GitHub repository settings (merge methods, workflow
+token permissions, branch and tag rulesets and more) through the `gh` CLI. It is a dry run unless you pass
+`--apply`.
+
+This is an opinionated baseline built around the author's own workflow, not a neutral standard. In
+particular, `configure-repo` applies strict settings (merge commits only, signed commits, code-owner
+review, a required `ci-gate` check) that you cannot change with a flag. Read "Configure the repo on
+GitHub" before running it with `--apply`. To use a different baseline, fork the repo and edit `template/`
+and `bin/configure-repo`.
 
 ## Apply it
 
@@ -130,10 +147,10 @@ user-scope settings, not in this template.
 
 ## What belongs at user scope instead
 
-Do not restate these here; they live in `~/.claude/rules/`: worktree handling (`worktrunk.md`),
-commit, push and PR workflow (`commits-and-prs.md`, `pr-conventions.md`), running parallel agents
-(`parallel-agents.md`), and writing and markdown conventions (`writing-and-markdown.md`). The template
-holds only repo-level facts: commands, architecture, gotchas, hooks and review routing.
+Keep personal preferences out of this template and in your own user-level Claude Code files
+(`~/.claude/CLAUDE.md` and `~/.claude/rules/`): how you handle git worktrees, your commit, push and PR
+workflow, how you run parallel agents, and your writing and markdown style. The template holds only
+repo-level facts that every contributor shares: commands, architecture, gotchas, hooks and review routing.
 
 ## Security note
 
@@ -165,3 +182,7 @@ To cut a versioned release of a project, use the `chrisbloom7-development:releas
 - A Rails and `wt` (Worktrunk) variant, including `.config/wt.toml` hooks and the Rails rubocop
   hook.
 - Plugin-based skills (shared skills delivered through a plugin instead of copied files).
+
+## License
+
+[MIT](LICENSE).
