@@ -24,6 +24,13 @@ review, a required `ci-gate` check) that you cannot change with a flag. Read "Co
 GitHub" before running it with `--apply`. To use a different baseline, fork the repo and edit `template/`
 and `bin/configure-repo`.
 
+## Who is this for
+
+Anyone who starts or inherits repos often and wants each one to begin with the same Claude Code setup
+(a `CLAUDE.md`, a settings baseline, review routing for the files that steer Claude Code) and the same
+GitHub repository settings, without copying files by hand. It is written for a Bash-and-`jq` workflow
+and for one maintainer's preferences, so expect to fork it if yours differ.
+
 ## Apply it
 
 ```bash
@@ -60,6 +67,38 @@ bin/bootstrap-repo <target-repo> [--hooks lint-ruby,syntax-check,block-generated
   `UNFILLED PLACEHOLDERS (n)` list of `file:line: {{NAME}}` entries and an `ACTION NEEDED` line with
   an `rg` command to find them again. It never runs `git commit` or `git push` and writes nothing
   outside the target. It needs `jq`.
+
+Here is a real run against a fresh `git init` repo (paths shortened, empty lists omitted):
+
+```text
+$ bin/bootstrap-repo my-app --owner @octocat --purpose "A demo app" \
+    --hooks lint-ruby,syntax-check --ci --test-command "bundle exec rspec"
+Created:
+  CLAUDE.md
+  .github/CODEOWNERS
+  .github/workflows/ci.yml
+  .github/dependabot.yml
+  .claude/hooks/lint-ruby.sh
+  .claude/hooks/syntax-check-shell-ruby.sh
+  .claude/settings.json
+  .gitignore (lines appended)
+Merged into .claude/settings.json:
+  hook lint-ruby (PostToolUse)
+  hook syntax-check (PostToolUse)
+Agents installed: none (opt in with --agents security-reviewer)
+Nothing was committed or pushed. Review with: git -C my-app status
+
+UNFILLED PLACEHOLDERS (8), as file:line: placeholder
+  CLAUDE.md:12: {{SETUP_COMMAND}}
+  CLAUDE.md:13: {{TEST_COMMAND}}
+  CLAUDE.md:14: {{LINT_COMMAND}}
+  CLAUDE.md:19: {{ENTRY_POINT}}
+  CLAUDE.md:20: {{DIRECTORY_LAYOUT}}
+  CLAUDE.md:24: {{GENERATED_FILES_NOTE}}
+  CLAUDE.md:25: {{COMPATIBILITY_NOTE}}
+  CLAUDE.md:7: {{CONTRIBUTING_DOC}}
+ACTION NEEDED: replace each placeholder above by hand; list them again with: rg -n '\{\{[A-Z_0-9]+\}\}' CLAUDE.md .github .claude
+```
 
 | Option | Script | Event | Notes |
 | --- | --- | --- | --- |
@@ -182,6 +221,12 @@ To cut a versioned release of a project, use the `chrisbloom7-development:releas
 - A Rails and `wt` (Worktrunk) variant, including `.config/wt.toml` hooks and the Rails rubocop
   hook.
 - Plugin-based skills (shared skills delivered through a plugin instead of copied files).
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for how to run the tests and what belongs in the template. Please
+follow the [Code of Conduct](CODE_OF_CONDUCT.md). For help see [SUPPORT.md](SUPPORT.md), and report
+security problems as described in [SECURITY.md](SECURITY.md).
 
 ## License
 
